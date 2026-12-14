@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from harness.agent.shelf_vision import shelf_options
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
@@ -17,7 +18,12 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
     labels = "\n".join(str(r.get("name") or "") + " " + str(r.get("region") or "") for r in refs)
-    visual = len(img_refs) >= 4
+    # Even a partially populated shelf can have a uniquely paired visible preview.
+    visual = len(img_refs) >= 4 or bool(
+        img_refs and all(re.search(p, labels, re.I) for p in
+                         (r"\bngăn thẻ\b", r"\btờ dặn\b", r"\bhộp kh[oó][aá]\b", r"\bđèn bàn\b"))
+        and len(shelf_options(snapshot)) >= 2
+    )
     context = None
     # Prefer the active puzzle's objects; a locked exit can name the NEXT room.
     if visual or re.search(r"bánh số|hộp kh[oó][aá]|ngăn thẻ|tờ dặn", labels, re.I):

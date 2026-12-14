@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
+from unicodedata import normalize
 
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
@@ -102,13 +103,30 @@ def update_memory(
             _put_verified(memory, key, value, durability="durable", channel="dom_text",
                           step=step, exact_text=match.group(0))
 
-    proof = "\n".join([text, *statuses])
-    unlocked = bool(re.search(r"đã mở (?:khóa|khoá)|(?:khóa|khoá).*đã mở|ấn bản đang cầm", proof, re.I))
-    # Form select options are choices, never evidence that an edition was acquired.
-    stamp = re.search(r"\bLC-\d+\b", text)
-    in_book = any(re.search(r"cận cảnh.*ấn bản|hộp kh[oó]á|hộp khoá", str(r.get("region") or ""), re.I) for r in refs)
-    in_book = in_book or bool(re.search(r"gáy sách|mã tem:|ấn bản đang cầm", text, re.I))
-    if stamp and (unlocked or in_book):
+    # A unique stamp in a visible book preview is a candidate, not proof of acquisition.
+    proof = "\n".join(" ".join(line.split()) for line in normalize("NFC", "\n".join([text, *statuses])).splitlines())
+    stamp = re.search(r"\bLC-[0-9]{2}\b", text)
+    unique = len(set(re.findall(r"\bLC-\d+\b", proof))) == 1
+    clear = not alerts and not any(r.get("in_dialog") or r.get("role") in
+                                   ("textbox", "combobox", "checkbox") for r in refs)
+    closes = [r for r in refs if r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại: ")]
+    preview = str(closes[0].get("region") or "") if len(closes) == 1 else ""
+    matched_close = preview and closes[0]["name"] == "Cất lại: " + preview
+    preview = " ".join(normalize("NFC", preview).split())
+    in_book = bool(matched_close and (
+        re.match(r"cận cảnh ấn bản\b", preview, re.I)
+        or (re.match(r"cận cảnh (?:sách|vật phẩm)\b", preview, re.I)
+            and any(r.get("region") == "Căn phòng" and r.get("role") == "button"
+                    and str(r.get("name") or "").startswith("Ngăn thẻ") for r in refs)
+            and re.search(r"\bmã (?:lưu chiểu|tem)\s*:\s*LC-[0-9]{2}\b", normalize("NFC", text), re.I))
+    ))
+    # An explicit success and the held edition must agree, never just a stray status line.
+    opened = re.search(r"^(?:Trạng thái Hộp kh[oó][aá] đồng: đã mở kh[oó][aá](?: thành công)?"
+                       r"|Hộp kh[oó][aá] đồng đã mở thành công — xác nhận ấn bản LC-[0-9]{2})[.!]?$", proof, re.I | re.M)
+    conflict = re.search(r"(?:đang|vẫn) kh[oó][aá]|chưa (?:được )?mở|không (?:thể )?mở|không thành công|thất bại|từ chối", proof, re.I)
+    held = re.search(r"^(?:Thẻ kho xác nhận *[—–:-] *)?Ấn bản đang cầm: LC-[0-9]{2}[.!]?$", proof, re.I | re.M)
+    unlocked = not closes and opened and held and not conflict
+    if clear and stamp and unique and (unlocked or in_book):
         value = stamp.group(0)
         if unlocked:
             _put_verified(memory, "selected_stamp", value, durability="durable",

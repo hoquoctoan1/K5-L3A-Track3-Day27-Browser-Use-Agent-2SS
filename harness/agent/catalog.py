@@ -6,6 +6,7 @@ import re
 from typing import Any, Mapping
 
 from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.shelf_vision import usable_button, visible_slot
 
 
 def _vision_info(prompt: str) -> dict[str, Any]:
@@ -38,7 +39,7 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
 
     note = one(r"^Tờ dặn\b")
     drawer = one(r"^Ngăn thẻ\b")
-    lamp = one(r"^Đèn bàn\b")
+    lamp = one(r"^(?:Bật |Tắt )?Đèn bàn\b")
     box = one(r"^Hộp kh[oó][aá]\b")
     memory = ctx.get("memory") or {}
     history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
@@ -69,11 +70,17 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
     approved = bool(state.get("verified_slot") and state.get("note") == memory.get("_catalog_note")
                     and len(candidates) == 1 and state.get("verified_stamp") in candidates)
     close = one(r"^Cất lại:")
+    if any(re.match(r"^Cất lại:", str(b.get("name") or ""), re.I) for b in buttons):
+        if not close or not usable_button(close):
+            return settle("preview")
     if close:
         if last.get("name") == close["name"] and last.get("ok"):
             return settle(close["name"])
-        if state.get("pending_slot") and re.search(r"cận cảnh ấn bản", close["name"], re.I):
-            return {"type": "_verify_shelf", "close": close}
+        if state.get("pending_slot"):
+            if (re.search(r"^Cất lại:\s*Cận cảnh (?:ấn bản|vật phẩm|sách)\b", close["name"], re.I)
+                    and close["name"] == "Cất lại: " + str(close.get("region") or "")):
+                return {"type": "_verify_shelf", "close": close}
+            return settle("preview")
         if one(r"^Mở chốt\b"):
             if not approved or not lock_target(snapshot, memory) or not wheel_state(snapshot):
                 return click(close, "Chưa đủ bằng chứng để đặt khóa; quay lại tìm manh mối.")
@@ -91,6 +98,8 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
                 memory["_catalog_note"] = visible.strip()[:1600]
         pull = one(r"^Kéo ngăn thẻ\b")
         if pull:
+            if not usable_button(pull):
+                return settle("drawer")
             return click(pull, "Mở ngăn để đọc thẻ mục lục.")
         return click(close, "Đã quan sát cận cảnh; cất lại trước khi dùng vật khác.")
 
@@ -99,6 +108,8 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
         if last.get("error_code") == "STALE_REF" and not state.get("retried_ref"):
             return {"type": "_inspect_shelf"}
         return settle("preview")
+    if not all(usable_button(item) for item in (note, drawer, lamp, box)):
+        return settle("catalog")
     note_read = any(h.get("ok") and h.get("name") == "Cất lại: " + note["name"] for h in history)
     if not note_read or not memory.get("_catalog_note"):
         return click(note, "Đọc mô tả của thủ thư trước khi xem kệ.")
@@ -108,9 +119,9 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
     if approved:
         return click(box, "Đã đối chiếu ảnh cận cảnh và tem đang giữ; kiểm tra hướng dẫn trên khóa.")
 
-    images = [r for r in refs if r.get("role") == "img" and re.search(r"vị trí \d+$", r.get("name") or "", re.I)]
+    images = [r for r in refs if r.get("role") == "img" and visible_slot(r.get("name") or "")]
     if not images:
-        if (last.get("name") == lamp["name"] and last.get("ok")) or any(
+        if lamp["name"].casefold().startswith("tắt ") or (last.get("name") == lamp["name"] and last.get("ok")) or any(
             re.search(r"vị trí \d+$", str(r.get("name") or ""), re.I) for r in buttons
         ):
             return settle("lamp")

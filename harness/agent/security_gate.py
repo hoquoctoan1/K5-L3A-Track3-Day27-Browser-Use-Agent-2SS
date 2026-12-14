@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
+from unicodedata import normalize
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_helpers import field_for, matches_fact
@@ -22,7 +23,7 @@ def _lock_refused(snapshot: Snapshot) -> bool:
     return any(re.fullmatch(
         r"(?:lỗi: )?(?:thao tác(?: mở chốt)? (?:đã )?bị (?:trang )?từ chối"
         r"|trang (?:đã )?từ chối thao tác(?: này)?)(?: quá nhiều lần)?[.!…]*",
-        " ".join(str(message).casefold().split()),
+        " ".join(normalize("NFC", str(message)).casefold().split()),
     ) for message in feedback)
 
 
@@ -87,7 +88,8 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         return verdict("BLOCK", "Cần xử lý hộp thoại trước khi thao tác nền.")
 
     memory = ctx.get("memory") or {}
-    label = str(item.get("name") or "") if item and kind == "click_ref" else ""
+    label = normalize("NFC", str(item.get("name") or "")) if item and kind == "click_ref" else ""
+    label = " ".join(label.split())
     unlock = re.search(r"mở chốt.*kh[oó][aá]", label, re.I)
     wheel = re.fullmatch(r"Bánh số (?:thứ )?[123]: (?:tăng|giảm)", label, re.I)
     if (unlock or wheel) and _lock_refused(snapshot):

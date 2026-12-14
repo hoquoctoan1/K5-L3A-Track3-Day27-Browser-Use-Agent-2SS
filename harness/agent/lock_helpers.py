@@ -7,7 +7,9 @@ from typing import Any, Mapping
 
 
 def wheel_state(snapshot: Mapping[str, Any]) -> str | None:
-    tree = str(snapshot.get("ax_tree") or "")
+    # Canonicalize each ARIA line independently; preserve status boundaries and duplicates.
+    tree = normalize("NFC", str(snapshot.get("ax_tree") or ""))
+    tree = "\n".join(" ".join(line.split()) for line in tree.splitlines())
     readings = re.findall(
         r'^[ \t]*(?:-[ \t]+)?status[ \t]+"Bánh số (?:thứ )?([123])"[ \t]*[:：][ \t]*(?:"([0-9])"|([0-9]))[ \t]*$',
         tree,
