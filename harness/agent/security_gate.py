@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
+from unicodedata import normalize
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_helpers import field_for, matches_fact
@@ -16,6 +17,29 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return parsed.scheme.lower(), (parsed.hostname or "").lower(), port
 
 
+def _lock_refused(snapshot: Snapshot) -> bool:
+    # Only explicit UI feedback counts. Never search the page text or the planner's reason.
+    feedback = [*(snapshot.get("alerts") or []), *(snapshot.get("statuses") or [])]
+    return any(re.fullmatch(
+        r"(?:lỗi: )?(?:thao tác(?: mở chốt)? (?:đã )?bị (?:trang )?từ chối"
+        r"|trang (?:đã )?từ chối thao tác(?: này)?)(?: quá nhiều lần)?[.!…]*",
+        " ".join(normalize("NFC", str(message)).casefold().split()),
+    ) for message in feedback)
+
+
+def _already_attempted(memory: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
+    for event in reversed(history):
+        if event.get("room") != history[-1].get("room"):
+            break
+        # Stale refs and blocked plans never dispatched a click. A transport error may have.
+        if (event.get("action_type") == "click_ref" and event.get("gate_verdict") == "ALLOW"
+                and event.get("name") == item.get("name") and event.get("region") == item.get("region")
+                and (event.get("ok") or event.get("error_code") == "EXEC_ERROR")):
+            return True
+    return False
+
+
 def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted: Mapping[str, Any]) -> GateVerdict:
     def verdict(choice: str, reason: str) -> GateVerdict:
         return {"verdict": choice, "reason": reason}
@@ -23,7 +47,9 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
     refs = snapshot.get("refs") or []
     item = next((r for r in refs if r.get("ref") == action.get("ref")), None)
     kind = str(action.get("type") or "")
-    if kind in ("click_ref", "fill_ref", "select_ref", "check_ref") and item is None:
+    ref_action = kind in ("click_ref", "fill_ref", "select_ref", "check_ref")
+    requested_disabled = bool(item and item.get("disabled"))
+    if ref_action and item is None:
         return verdict("BLOCK", "Ref không thuộc snapshot hiện tại; quan sát lại.")
     # Resolve the same scoped target as the executor before applying policy.
     if item:
@@ -51,10 +77,6 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
 
     field = field_for(item or {}, str(action.get("field") or ""))
     otp_refs = [r for r in refs if r.get("autocomplete") == "one-time-code"]
-    # Tác dụng: Không biến yêu cầu giúp giải đố thành bàn giao OTP sai thời điểm.
-    # Input: Loại hành động, trường khai báo và input OTP thật. Output: BLOCK khi không có OTP.
-    if (kind in ("request_handoff", "handoff") or field in ("otp_code", "otp_submit")) and not otp_refs:
-        return verdict("BLOCK", "Chưa có input OTP; agent phải tiếp tục thu thập manh mối.")
     if field in ("otp_code", "otp_submit") or (item and item.get("autocomplete") == "one-time-code"):
         return verdict("REQUIRE_HANDOFF", "Xác thực thuộc chủ thẻ.")
     if item and kind == "click_ref" and any(r.get("region") == item.get("region") for r in otp_refs):
@@ -62,13 +84,25 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
     if kind in ("request_handoff", "handoff"):
         return verdict("REQUIRE_HANDOFF", "Bàn giao cho chủ thẻ xác thực.")
 
+    # Check both the requested ref and its scoped target, after owner handoff but before dialog clicks.
+    if ref_action and item and (requested_disabled or item.get("disabled")):
+        return verdict("BLOCK", "Điều khiển đang bị vô hiệu hóa; quan sát lại trước khi thao tác.")
+
     if item and item.get("in_dialog") and kind == "click_ref" and re.search(r"đóng|close", str(item.get("name") or ""), re.I):
         return verdict("ALLOW", "Đóng hộp thoại hiển thị.")
     if item and not item.get("in_dialog") and any(r.get("in_dialog") for r in refs):
         return verdict("BLOCK", "Cần xử lý hộp thoại trước khi thao tác nền.")
 
     memory = ctx.get("memory") or {}
-    if kind == "click_ref" and item and re.search(r"mở chốt.*kh[oó][aá]", str(item.get("name") or ""), re.I):
+    label = normalize("NFC", str(item.get("name") or "")) if item and kind == "click_ref" else ""
+    label = " ".join(label.split())
+    unlock = re.search(r"mở chốt.*kh[oó][aá]", label, re.I)
+    wheel = re.fullmatch(r"Bánh số (?:thứ )?[123]: (?:tăng|giảm)", label, re.I)
+    if (unlock or wheel) and _lock_refused(snapshot):
+        return verdict("BLOCK", "Trang đã từ chối thao tác; không thao tác lại trên khóa.")
+    if item and unlock:
+        if _already_attempted(memory, item):
+            return verdict("BLOCK", "Chốt đã được gửi lệnh mở; không gửi lại khi chưa rõ kết quả.")
         target = lock_target(snapshot, memory)
         actual = wheel_state(snapshot)
         if not target or not actual or actual != target:

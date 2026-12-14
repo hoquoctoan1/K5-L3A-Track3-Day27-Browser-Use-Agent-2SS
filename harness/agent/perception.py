@@ -42,6 +42,7 @@ def observe_page(page: Any, seq: int) -> Snapshot:
             "aria_invalid": it["aria_invalid"],
             "described_by": it["described_by"],
             "options": it["options"],
+            "disabled": bool(it.get("disabled", False)),  # type: ignore[typeddict-unknown-key]
             "checked": it["checked"],
             "href": it["href"],
             "src": it["src"],
