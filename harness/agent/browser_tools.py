@@ -83,5 +83,7 @@ def verify_outcome(snapshot: Snapshot, ctx: StepContext, tools: Mapping[str, Cal
             and matches_fact(memory, "amount", r.get("amount"))
             and str(r.get("status") or "").strip().upper() == "PAID"]
     choice = "PROCEED_TO_OTP" if len(paid) == 1 else "RETRY_SUBMIT_ONCE" if not paid else "ABORT_ERROR"
-    memory["_ledger_decision"] = {"decision": choice, "submit_count": int(ctx.get("submit_count") or 0)}
+    history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
+    memory["_ledger_decision"] = {"decision": choice, "submit_count": int(ctx.get("submit_count") or 0),
+                                  "history_len": len(history)}
     return decision(category, choice, "Đã đối chiếu chính xác 5 cột trong sổ giao dịch.")

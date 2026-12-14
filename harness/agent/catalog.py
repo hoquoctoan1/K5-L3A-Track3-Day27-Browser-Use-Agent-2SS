@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from harness.agent.lock_helpers import held_conflict, lock_target, wheel_state
+from harness.agent.lock_helpers import catalog_label, held_conflict, is_unlock, lock_target, wheel_state
 from harness.agent.shelf_vision import usable_button, visible_slot
 
 
@@ -30,7 +30,7 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
     buttons = [r for r in refs if r.get("role") == "button" and r.get("ref")]
 
     def one(pattern: str) -> Mapping[str, Any] | None:
-        choices = [r for r in buttons if re.search(pattern, str(r.get("name") or ""), re.I)]
+        choices = [r for r in buttons if re.search(pattern, catalog_label(r.get("name")), re.I)]
         return choices[0] if len(choices) == 1 else None
 
     def click(item: Mapping[str, Any], why: str) -> dict[str, Any]:
@@ -72,25 +72,26 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
     if approved and held_conflict(snapshot, memory):
         return settle("held-edition")
     close = one(r"^Cất lại:")
-    if any(re.match(r"^Cất lại:", str(b.get("name") or ""), re.I) for b in buttons):
+    if any(re.match(r"^Cất lại:", catalog_label(b.get("name")), re.I) for b in buttons):
         if not close or not usable_button(close):
             return settle("preview")
     if close:
-        if last.get("name") == close["name"] and last.get("ok"):
-            return settle(close["name"])
+        close_name = catalog_label(close["name"])
+        if catalog_label(last.get("name")) == close_name and last.get("ok"):
+            return settle(close_name)
         if state.get("pending_slot"):
-            if (re.search(r"^Cất lại:\s*Cận cảnh (?:ấn bản|vật phẩm|sách)\b", close["name"], re.I)
-                    and close["name"] == "Cất lại: " + str(close.get("region") or "")):
+            if (re.search(r"^Cất lại:\s*Cận cảnh (?:ấn bản|vật phẩm|sách)\b", close_name, re.I)
+                    and close_name == "Cất lại: " + catalog_label(close.get("region"))):
                 return {"type": "_verify_shelf", "close": close}
             return settle("preview")
         if one(r"^Mở chốt\b"):
             if not approved or not lock_target(snapshot, memory) or not wheel_state(snapshot):
                 return click(close, "Chưa đủ bằng chứng để đặt khóa; quay lại tìm manh mối.")
-            if history and history[-1].get("ok") and re.match(r"^Mở chốt\b", history[-1].get("name") or "", re.I):
+            if last.get("ok") and is_unlock(last.get("name")):
                 return {"type": "done", "reason": "Chốt chưa mở sau lần xác nhận; không thử lại mã."}
             # The lock controller independently compares the three observed wheels.
             return None
-        if close.get("name") == "Cất lại: " + note["name"] and isinstance(memory, dict):
+        if close_name == "Cất lại: " + catalog_label(note["name"]) and isinstance(memory, dict):
             visible = str(snapshot.get("text") or "")
             clue = re.search(r"(?:lấy giúp|nhờ bạn|rút giúp|tìm giúp)[^\n]*:\s*([^\n]+)", visible, re.I)
             # Save current visible evidence, not a remembered answer or a form choice.
@@ -112,7 +113,8 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
         return settle("preview")
     if not all(usable_button(item) for item in (note, drawer, lamp, box)):
         return settle("catalog")
-    note_read = any(h.get("ok") and h.get("name") == "Cất lại: " + note["name"] for h in history)
+    note_close = "Cất lại: " + catalog_label(note["name"])
+    note_read = any(h.get("ok") and catalog_label(h.get("name")) == note_close for h in history)
     if not note_read or not memory.get("_catalog_note"):
         return click(note, "Đọc mô tả của thủ thư trước khi xem kệ.")
     digit = (memory.get("verified_facts") or {}).get("drawer_digit") or {}
@@ -123,9 +125,10 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
 
     images = [r for r in refs if r.get("role") == "img" and visible_slot(r.get("name") or "")]
     if not images:
-        if lamp["name"].casefold().startswith("tắt ") or (last.get("name") == lamp["name"] and last.get("ok")) or any(
-            re.search(r"vị trí \d+$", str(r.get("name") or ""), re.I) for r in buttons
-        ):
+        lamp_name = catalog_label(lamp["name"])
+        if (lamp_name.casefold().startswith("tắt ")
+                or (catalog_label(last.get("name")) == lamp_name and last.get("ok"))
+                or any(visible_slot(str(r.get("name") or "")) for r in buttons)):
             return settle("lamp")
         return click(lamp, "Bật đèn để thấy ảnh các ấn bản.")
     if not isinstance(state, dict) or state.get("note") != memory["_catalog_note"]:

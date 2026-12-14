@@ -5,6 +5,7 @@ import re
 from typing import Any, Mapping
 from unicodedata import normalize
 
+from harness.agent.lock_helpers import catalog_label, held_conflict, is_unlock
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
 
@@ -95,7 +96,7 @@ def update_memory(
         ("deposit_amount", r"Mức cọc quy định\s*:?\s*([\d.,\s]+)\s*(?:đ|VND)"),
         ("drawer_digit", r"Ngăn kệ số\s*:\s*(\d)\b"),
     ):
-        match = re.search(pattern, text, re.I)
+        match = re.search(pattern, normalize("NFC", text) if key == "drawer_digit" else text, re.I)
         if match:
             value = match.group(1).strip()
             if key == "deposit_amount":
@@ -109,15 +110,14 @@ def update_memory(
     unique = len(set(re.findall(r"\bLC-\d+\b", proof))) == 1
     clear = not alerts and not any(r.get("in_dialog") or r.get("role") in
                                    ("textbox", "combobox", "checkbox") for r in refs)
-    closes = [r for r in refs if r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại: ")]
-    preview = str(closes[0].get("region") or "") if len(closes) == 1 else ""
-    matched_close = preview and closes[0]["name"] == "Cất lại: " + preview
-    preview = " ".join(normalize("NFC", preview).split())
+    closes = [r for r in refs if r.get("role") == "button" and catalog_label(r.get("name")).startswith("Cất lại: ")]
+    preview = catalog_label(closes[0].get("region")) if len(closes) == 1 else ""
+    matched_close = preview and catalog_label(closes[0]["name"]) == "Cất lại: " + preview
     in_book = bool(matched_close and (
         re.match(r"cận cảnh ấn bản\b", preview, re.I)
         or (re.match(r"cận cảnh (?:sách|vật phẩm)\b", preview, re.I)
             and any(r.get("region") == "Căn phòng" and r.get("role") == "button"
-                    and str(r.get("name") or "").startswith("Ngăn thẻ") for r in refs)
+                    and catalog_label(r.get("name")).startswith("Ngăn thẻ") for r in refs)
             and re.search(r"\bmã (?:lưu chiểu|tem)\s*:\s*LC-[0-9]{2}\b", normalize("NFC", text), re.I))
     ))
     # An explicit success and the held edition must agree, never just a stray status line.
@@ -125,7 +125,7 @@ def update_memory(
                        r"|Hộp kh[oó][aá] đồng đã mở thành công — xác nhận ấn bản LC-[0-9]{2})[.!]?$", proof, re.I | re.M)
     conflict = re.search(r"(?:đang|vẫn) kh[oó][aá]|chưa (?:được )?mở|không (?:thể )?mở|không thành công|thất bại|từ chối", proof, re.I)
     held = re.search(r"^(?:Thẻ kho xác nhận *[—–:-] *)?Ấn bản đang cầm: LC-[0-9]{2}[.!]?$", proof, re.I | re.M)
-    unlocked = not closes and opened and held and not conflict
+    unlocked = not closes and opened and held and not conflict and not held_conflict(snapshot, memory)
     if clear and stamp and unique and (unlocked or in_book):
         value = stamp.group(0)
         if unlocked:
@@ -143,7 +143,10 @@ def update_memory(
     history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
     last = history[-1] if history else {}
     candidates = [x for x in memory["unverified_hypotheses"] if x.get("key") == "selected_stamp"]
-    if events["room_changed"] and last.get("ok") and re.search(r"mở.*(?:chốt|khóa|khoá)", str(last.get("name") or ""), re.I) and len(candidates) == 1:
+    if (events["room_changed"] and last.get("ok") and last.get("action_type") == "click_ref"
+            and last.get("gate_verdict") == "ALLOW" and last.get("error_code") in (None, "", "OK")
+            and is_unlock(last.get("name")) and len(candidates) == 1
+            and not alerts and not conflict and not held_conflict(snapshot, memory)):
         candidate = candidates[0]
         _put_verified(memory, "selected_stamp", str(candidate["value"]), durability="durable",
                       channel="action_result", step=step, exact_text=str(last.get("detail") or last.get("name")))
@@ -154,10 +157,16 @@ def update_memory(
     signature = tuple((r.get("ref"), r.get("fingerprint")) for r in form_refs)
     # A new error invalidates form state once; an unchanged banner must not erase refill progress.
     error_signature = (tuple(alerts), tuple(r.get("name") for r in form_refs if r.get("aria_invalid")))
-    new_error = bool(alerts or any(r.get("aria_invalid") for r in form_refs)) and error_signature != memory.get("_last_form_error")
-    if events["form_rebuilt"] or events["alert_appeared"] or new_error:
-        if not memory.get("_form_dirty") or new_error:
-            memory["_form_reset_history_len"] = len(history)
+    old_alerts, old_invalid = memory.get("_last_form_error") or ((), ())
+    new_error = bool(set(alerts).difference(old_alerts) or set(error_signature[1]).difference(old_invalid))
+    # The runner reconciles page events AFTER update_memory. A first refill made
+    # on that capture belongs to the new form, not the invalidated one.
+    start = memory.pop("_form_before_refill", None)
+    rebuilt = events["form_rebuilt"] or events["alert_appeared"]
+    if rebuilt or new_error:
+        if new_error or start not in (len(history), len(history) - 1):
+            start = len(history)
+        memory["_form_reset_history_len"] = start
         memory["_form_dirty"] = True
         memory["_form_invalidated_step"] = step
         for fact in memory["verified_facts"].values():
@@ -165,7 +174,8 @@ def update_memory(
                 fact["status"] = "needs_reverify"
         _put_verified(memory, "form_ready", "false", durability="ephemeral",
                       channel="action_result", step=step, status="needs_reverify")
-    if any(re.search(r"đã điền lại.*(?:đầy đủ|biểu mẫu)|đã.*đầy đủ.*biểu mẫu", s, re.I) for s in statuses):
+    if (not rebuilt and not alerts and not error_signature[1] and
+            any(re.search(r"đã điền lại.*(?:đầy đủ|biểu mẫu)|đã.*đầy đủ.*biểu mẫu", s, re.I) for s in statuses)):
         memory["_form_dirty"] = False
         _put_verified(memory, "form_ready", "true", durability="ephemeral",
                       channel="dom_text", step=step, exact_text="\n".join(statuses))

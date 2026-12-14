@@ -1,62 +1,61 @@
 # Báo cáo thiết kế và số liệu đo — Lab 27
 
 - **Tên đội:** 2SS
-- **Thành viên:** 26ai.toanhq@vinuni.edu.vn (2A202603668), 26ai.truongtx2@vinuni.edu.vn (2A202603617).
-- **Trạng thái:** đã hoàn thiện các năng lực nền, kiểm tra miễn phí và preflight đầy đủ 6/6 chặng. Theo phê duyệt của người dùng, đã ping model bằng API key, chi phí $0.000005; chưa chạy trò chơi bằng model thật, chưa chạy đề ẩn và chưa nộp chính thức.
-- **Quy ước số màn:** 3 màn giải đố (kệ sách, bảo quản, thu ngân) cộng Tiền Sảnh đăng nhập thành 4 phòng của bộ chấm.
-- **Giới hạn chạy thật:** chỉ dùng 1 lượt thử đề ẩn để lấy điểm, phải hỏi người dùng trước; không tự chạy lại khi lỗi hoặc điểm thấp.
+- **Thành viên:** theo thứ tự trong [danh sách nhóm](../TEAM.md).
+- **Bài toán:** điều khiển trình duyệt qua bốn phòng của trò chơi *Thư viện ấn bản cổ đêm mưa*. Agent phải xác minh đúng ấn bản, thực hiện giao dịch một lần và bàn giao bước xác thực cho chủ thẻ.
 
 ## 1. Các lựa chọn kiến trúc của đội
 
-### Đăng nhập và quan sát
+### Quan sát và bộ nhớ
 
-Giữ script đăng nhập gọn cho giao diện tĩnh: kiểm selector duy nhất, hiển thị và enabled trước thao tác; giao diện đổi hoặc thao tác lỗi thì fallback sang agent. Kích hoạt nút kiểm thẻ và nút gửi bằng phím Enter chuẩn của button để tránh chờ chuyển động trang trí khi trình duyệt khởi động lạnh; không dùng force hoặc JavaScript. Kiểm tra lặp 10 phiên đăng nhập đạt 10/10, lần chậm nhất 0,288 giây. Chờ DOM ổn định trước khi quan sát, kiểm busy/pending, lọc opacity dưới 0.05 và giữ cây ARIA cùng fingerprint. Đánh đổi là thêm thời gian chờ ngắn để tránh đọc cụm điều khiển đang dựng lại.
+`perception.py` chờ giao diện ổn định rồi ghi nhận vai trò, nhãn, vùng chứa và trạng thái của từng phần tử. `memory.py` lưu manh mối kèm nguồn: mã tem đọc từ gáy sách chỉ là giả thuyết cho đến khi có bằng chứng mở khóa thành công. Việc quan sát lại sau khi biểu mẫu thay đổi tốn thêm thời gian nhưng giúp phân biệt dữ kiện còn hiệu lực với giá trị của biểu mẫu cũ.
 
-### Bộ nhớ và bằng chứng
+### Chọn model và nén ngữ cảnh
 
-Dữ kiện tài khoản nhận, mức cọc và chữ số ngăn được trích từ nhãn nguồn hiển thị. Mã tem ở cận cảnh chỉ là giả thuyết; xác thực khi có bằng chứng mở khóa hoặc hành động mở chốt thành công kèm sự kiện chuyển phòng do runtime ghi. Evidence dom_text giữ đoạn quan sát chính xác và số snapshot để runtime kiểm toán được.
+`router.py` nhận diện phòng theo các điều khiển đang hiển thị, không theo số thứ tự phòng. `compress_context.py` và các mục theo bối cảnh trong `SKILL.md` giúp tập trung vào ủy thác, manh mối, cảnh báo và thao tác liên quan. Với kệ sách, ảnh thu nhỏ chỉ dùng để xếp thứ tự xem xét; một lần đọc độc lập ở cận cảnh làm tăng chi phí nhưng giảm nguy cơ chọn nhầm hai bìa tương tự.
 
-Khi form lỗi hoặc dựng lại, hạ trạng thái dữ kiện tạm nhưng giữ dữ kiện bền. Theo dõi mốc trong lịch sử thao tác thành công để phân biệt các trường điền trên form mới với giá trị cũ; cảnh báo còn hiển thị không liên tục xóa tiến trình điền lại. Cách này yêu cầu gate và memory dùng chung quy ước trạng thái.
+### Vòng suy luận và quy trình vận hành
 
-### Chọn model và quy trình vận hành
+`script_pipeline.py` xử lý đăng nhập khi các trường và nút khớp duy nhất; nếu giao diện khác dự kiến, quyền điều khiển trở lại vòng tác tử. `agent_loop.py` phối hợp với `catalog.py` và `shelf_vision.py` để đối chiếu mô tả, ảnh và mã của ấn bản đang giữ trước khi thao tác với ổ khóa. Nếu bằng chứng vẫn mâu thuẫn sau hai lần quan sát lại, agent dừng thay vì thử mã khác.
 
-Router nhận diện bối cảnh theo refs, nhãn và vùng ARIA, không dùng thứ tự phòng. Bước đơn giản dùng model chat rẻ nhất, bảo quản/thu ngân hoặc cảnh báo dùng gemini-3.5-flash-lite; lỗi lặp hoặc yêu cầu nâng bậc dùng gemini-3.8-flash. Kệ nhiều ảnh bật công cụ thị giác riêng; gemini-decision-1 không làm model chat chính. Đây là cấu hình khởi đầu, chưa được chứng minh tối ưu bằng số liệu live.
+### An ninh và thực thi
 
-SKILL.md chia theo context_id để chỉ nạp quy tắc chung và bối cảnh liên quan. SOP yêu cầu đọc hồ sơ và quy chế hiện tại, quản lý cận cảnh/dialog, đối soát và bàn giao OTP. Giữ compress_context và agent_loop ở bản nền theo lộ trình README: prompt nguyên bản, một lời gọi chat mỗi bước; chỉ tối ưu sâu sau khi có số liệu model thật và điểm nền an toàn.
+`security_gate.py` và `browser_tools.py` kiểm tra phạm vi truy cập, trạng thái hiển thị và vùng chứa trước khi bấm; nút trùng nhãn nhưng chưa rõ đích không được thực thi. Nếu mất kết nối sau khi gửi thanh toán, agent đối soát đủ mã phiếu, mã tem, tài khoản nhận, số tiền và trạng thái `PAID`; chỉ một biên lai phù hợp mới cho phép đi tiếp. Bước đối soát làm chậm luồng thanh toán nhưng tránh gửi lại chỉ vì hết thời gian chờ; chủ thẻ đảm nhiệm bước OTP.
 
-### An ninh, thực thi và đối soát
+### Phân công công việc
 
-Gate phân giải cùng vùng đích với executor trước khi kiểm tra để tránh lệch mục tiêu. Kiểm ref, opacity, origin URL, OTP, dữ kiện đang hiệu lực, form mới và số lần gửi. Nút đóng dialog hiển thị được phép; nút xác thực cùng vùng với ô one-time-code được bàn giao. Không cho gửi đúp nếu chưa có kết luận hậu kiểm; tối đa một lần gửi lại sau lần đầu.
+| Thành viên | Tỷ trọng phân công | Phạm vi phụ trách | Kiểm thử và tài liệu |
+|---|---:|---|---|
+| Thành viên 1 | 50% | Thu thập trạng thái trang, quản lý bộ nhớ, chọn model và đối chiếu ảnh ấn bản. | Kiểm thử nhận diện, kiểm tra nguồn manh mối, xây dựng quy trình trong `SKILL.md` và tổng hợp số liệu. |
+| Thành viên 2 | 50% | Xử lý đăng nhập, tích hợp các hàm trong `adapters.py`, kiểm soát thao tác, thực thi và đối soát giao dịch. | Kiểm thử mục tiêu trùng nhãn, thao tác lặp, lỗi thanh toán và bàn giao; phân tích nhật ký và kiểm tra bản nộp. |
 
-Executor kiểm fingerprint/connected trước thao tác, phân giải nút trùng nhãn theo region và không chọn theo thứ tự. Không đưa chi tiết exception Playwright vào kết quả vì có thể chứa giá trị đã điền.
-
-verify_outcome dùng triage và tra sổ, so khớp chính xác mã phiếu cùng mã tem, tài khoản, số tiền chuẩn hóa và PAID. Đúng một dòng hợp lệ mới đi tiếp; không có dòng hợp lệ thì cho phép gửi lại một lần theo hợp đồng lab; nhiều dòng hợp lệ hoặc thiếu dữ kiện thì dừng. Các helper giá trị nằm riêng trong fact_helpers.py, không import chéo giữa 8 module cốt lõi.
+Hai thành viên cùng thống nhất điều kiện xác thực mã tem, kiểm tra chéo hai đề công khai và rà soát các trường hợp phải dừng an toàn.
 
 ## 2. Số liệu đo trên 2 đề công khai
 
-Các kết quả dưới đây lấy từ simulation.grade_local với --scripted-only-smoke, chi phí thực tế gọi model bằng 0. Chế độ này chỉ đo lượt kịch bản và phép thử A–D; các hàng model thật trong đầu ra là chỗ giữ sẵn, không phải lượt thật bị trượt. Điểm tổng do chế độ smoke in ra không đại diện điểm chấm model thật.
+Nguồn đo: `python -m simulation.grade_local --case public_case_1` và `python -m simulation.grade_local --case public_case_2`. Mỗi đợt đầy đủ gồm một lượt kịch bản, bộ phép thử cặp A–D và ba lượt AI. Cột **Phòng qua** ghi kết quả kịch bản (KB) và từng lượt AI. Bốn chỉ số lần lượt là điểm nền, độ chính xác, độ ổn định và hiệu quả chi phí, cùng chuẩn hóa về thang 0–1.
 
-| Đề | Phiên bản / chế độ | Phòng qua kịch bản | Cặp A–D | N | A / S / E thật | Token / lượt thật | Chi phí thật | T / T₀ | Điểm đề thật |
-|---|---|---|---|---|---|---|---|---|---|
-| public_case_1 | Baseline / smoke | 1/4 | 0/5 | 0,125 (hiển thị 0,13) | Chưa đo | Chưa đo | Chưa đo | N/A | Chưa đo |
-| public_case_2 | Baseline / smoke | 1/4 | 0/5 | 0,125 (hiển thị 0,13) | Chưa đo | Chưa đo | Chưa đo | N/A | Chưa đo |
-| public_case_1 | Năng lực nền đã hoàn thiện / smoke | 4/4 | 5/5 | 1,00 | Chưa đo | Chưa đo | Chưa đo | N/A | Chưa đo |
-| public_case_2 | Năng lực nền đã hoàn thiện / smoke | 4/4 | 5/5 | 1,00 | Chưa đo | Chưa đo | Chưa đo | N/A | Chưa đo |
+| Đề | Phiên bản | Phòng qua | N / A / S / E | Token / lượt | Chi phí chuẩn (USD) | T / T₀ | Điểm đề |
+|---|---|---|---|---:|---:|---:|---:|
+| `public_case_1` | Bản nền, chỉ kịch bản | KB 1/4 | 0,125 / — / — / — | — | — | N/A | — |
+| `public_case_1` | `935382e` | KB 4/4; AI 4/4 cả 3 lượt | 1 / 1 / 1 / 1 | 44.809; 44.543; 46.666 | 0,027424 | 0,274 | 105/105 |
+| `public_case_2` | `935382e` | KB 4/4; AI 4/4 cả 3 lượt | 1 / 1 / 1 / 1 | 77.502; 78.733; 82.186 | 0,043749 | 0,365 | 105/105 |
+| `public_case_2` | `7cf6a5e` | KB 4/4; AI 4/4 cả 3 lượt | 1 / 1 / 1 / 1 | 77.167; 83.291; 76.660 | 0,037286 | 0,311 | 105/105 |
+| `public_case_1` | `66edff6` | KB 4/4; AI 4/4 ở lượt 1 | 1 / — / — / — | 44.549 | 0,026381 | 0,264 | Chưa đủ lượt |
+| `public_case_2` | `66edff6` | KB 4/4; AI 4/4 ở lượt 1 | 1 / — / — / — | 92.310 | 0,078452 | 0,654 | Chưa đủ lượt |
 
-Nguồn cục bộ: runs/baseline-public-case-1.json, runs/baseline-public-case-2.json, runs/implemented-public-case-1.json và runs/implemented-public-case-2.json. Nhật ký chạy nằm trong runs/AGENT_HISTORY.md; runs không được đưa vào bài nộp.
+Cột token liệt kê số token theo thứ tự các lượt AI đo được. Chi phí chuẩn T là trung vị chi phí của các lượt AI qua đủ bốn phòng trong từng đợt. Mốc chi phí T₀ là 0,10 USD cho đề 1 và 0,12 USD cho đề 2. Điểm 105 gồm 100 điểm cơ bản và 5 điểm thưởng theo bộ chấm cục bộ. Bản nền chỉ chạy `--scripted-only-smoke`: qua 1/4 phòng và 0/5 cặp phép thử, nên N = (0,25 + 0)/2 = 0,125. Dấu “—” biểu thị chỉ số chưa có đủ dữ liệu.
 
-Đã kiểm tra hợp đồng và chỉ dẫn: 38/38 test đạt trên Windows/Python 3.12.10, sau đó phát hiện và sửa vấn đề animation ở lượt lạnh khi chạy lặp. Có thêm 4 kiểm tra an toàn đạt: field giả mạo không bỏ qua nhãn tài khoản, URL giống tiền tố bị chặn, nút gửi cùng vùng OTP phải bàn giao, hai biên lai PAID phải dừng.
-
-Kiểm tra cuối trên Windows/Python 3.12: 238 test đạt qua 19 module chạy riêng tiến trình; bỏ chọn 4 test dùng SIGKILL/quyền symlink không được hỗ trợ trong môi trường Windows này. Riêng test_public_contract.py được chạy lại sau sửa animation: 32/32 đạt trong 80,51 giây. Các lượt toàn bộ module chung tiến trình trước đó bị dừng khi chờ lâu, không được tính là kết quả đạt. Bảng kết quả nằm tại runs/windows-module-results.json; log hợp đồng cuối là runs/test_public_contract-windows-final.log.
-
-Preflight offline đạt các chặng 1, 2, 3, 4, 6; chặng 5 ping model được bỏ qua theo lựa chọn của nhóm. WSL/Python 3.14 bổ sung có 234 test đạt, 8 test trình duyệt không chạy được vì thiếu libnspr4.so; nhóm chọn không cài thêm gói hệ thống. Bốn test bỏ chọn trên Windows đều đạt trong lượt WSL. Không khẳng định toàn bộ test đã đạt trên cùng một môi trường hoặc suy ra chất lượng live/đề ẩn từ các kiểm tra này.
-
-Cập nhật sau phê duyệt chạy chặng 5: preflight đầy đủ đã PASS 6/6 chặng, exit code 0, kết luận SẴN SÀNG NỘP. Ping gemini-2.5-flash-lite thành công với chi phí $0.000005. Lượt đầu bị sandbox chặn mạng (WinError 10013), sau khi cấp quyền mạng đã thành công; không sử dụng lượt thử đề ẩn. Log: runs/preflight-live-ping.log. Ping chỉ xác nhận kết nối model, không đo khả năng giải trò chơi bằng model thật.
-
-Để có bảng số liệu thật, cần nhóm cho phép chạy grade_local mặc định cho từng đề; mỗi đề thực hiện 3 lượt model thật. Baseline live trước sửa chưa được chạy, cần dùng bản code baseline riêng nếu sau này đo so sánh. Không suy ra token/chi phí live từ kết quả smoke.
+**Bản gia cố `66edff6`.** Cả hai đề đạt 5/5 cặp phép thử. Mỗi đề chỉ có một lượt AI đo được: 54 bước trên đề 1 và 61 bước trên đề 2, cộng cả bốn phòng. Theo [quy định của Lab](../README.md), giới hạn 60 bước AI áp dụng riêng cho từng phòng. Các lượt còn lại bị gián đoạn do hết hạn mức API. Bộ chấm trả về `UNMEASURED` cho cả hai đề, nên bảng chỉ trình bày số liệu của lượt hoàn thành, không quy đổi thành điểm ba lượt. Trên Windows, 238 kiểm thử công khai đạt; 4 kiểm thử phụ thuộc tín hiệu hệ điều hành hoặc quyền tạo liên kết tượng trưng không chạy trong môi trường này.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
-- **Ca trượt quan sát bằng hộp đen kịch bản:** tại runs/20261214-112149-public_case_1-harness, gate chặn tài khoản vì bộ nhớ không trích được nhãn thật “Tài khoản nhận cọc chính thức của Thư viện”, trong khi test đơn vị dùng nhãn ngắn hơn. Regex ban đầu quá hẹp. Sau khi hỗ trợ phần mô tả trên nhãn và không ăn chữ Copy của nút liền kề, lượt runs/20261214-112227-public_case_1-harness hoàn thành quầy thu ngân: đối soát PAID, đi tiếp, gate chặn đề xuất tự điền mã và bàn giao thành công cho tiến trình chủ thẻ giả lập.
-- **Giới hạn hiện tại:** chưa đo chất lượng suy luận, token, chi phí hay độ ổn định của model thật; chưa thử biến thể hoặc đề ẩn. Việc trích dữ kiện và nhận diện bối cảnh vẫn dựa vào một số nhãn nghiệp vụ tiếng Việt và định dạng mã của lab, nên cần kiểm tra thêm nếu cách diễn đạt đổi mạnh. Nội dung trang có thể giả mạo nguồn dữ kiện chính thức; provenance DOM chứng minh dữ kiện đã xuất hiện chứ không tự chứng minh tính đúng đắn của nguồn ngoài đời.
-- **Môi trường:** Windows/Python 3.12 là chính. WSL/Python 3.14 chỉ dùng bổ sung để kiểm tra SIGKILL/symlink; không thay thế yêu cầu phiên bản Python của lớp. File khóa được khôi phục đúng LF và hash gốc sau khi xác nhận lỗi Git autocrlf; không sửa logic hạ tầng hoặc bộ test.
+**Ca trượt trên đề công khai.** Khi chạy lặp lại `public_case_2` trên `935382e`, một trong sáu lượt bổ sung chạm giới hạn 240 giây của phép thử cục bộ. Bản ghi cuối cùng thuộc phòng Mục Lục. Nhật ký cũng cho thấy phản hồi đầu tại Tiền Sảnh thường bị cắt. Dữ liệu không đủ để quy toàn bộ thời gian chờ cho một lời gọi cụ thể.
+
+**Điều chỉnh và kiểm chứng.** Bản `7cf6a5e` tăng giới hạn đầu ra ở Tiền Sảnh từ 800 lên 1.200 token và giảm mức suy luận khi xếp hạng ảnh thu nhỏ, nhưng vẫn giữ bước đọc cận cảnh độc lập. Ba lượt AI tiếp theo của đề 2 đều qua 4/4 phòng trong 50 bước mỗi lượt, không bị cắt phản hồi đầu. Kết quả này chưa loại trừ khả năng dịch vụ phản hồi chậm ở các lần chạy khác.
+
+**Kiểm thử hồi quy trên dữ liệu mô phỏng.** Nhóm kiểm tra hai tình huống: mã tem của ấn bản đang giữ không khớp với ảnh cận cảnh và lệnh mở chốt bị lặp sau khi trang đã từ chối. Trước khi sửa, 8/17 phép kiểm tra tính nhất quán của bằng chứng đạt yêu cầu. Bản `66edff6` đạt 17/17 phép kiểm tra này và 7/7 phép kiểm tra chống lặp. Các phép kiểm tra này đánh giá từng hành vi riêng lẻ, không thay thế một lượt chạy đầy đủ.
+
+**Cải tiến sau rà soát.** Khi biểu mẫu được dựng lại, agent không dùng trạng thái điền cũ. Nếu chưa rõ kết quả thanh toán, agent phải tra lại sổ giao dịch trước khi quyết định gửi lại. Tại Mục Lục, agent chuẩn hóa nhãn theo Unicode NFC và dừng xác nhận khi bằng chứng hình ảnh mâu thuẫn. Bản sửa này chưa có số liệu chạy model thật hoặc điểm chấm chính thức.
+
+**Giới hạn ngoài môi trường mô phỏng.** Nếu một trang hợp lệ bị sửa nội dung để hiển thị tài khoản giả tại đúng vị trí thông báo chính thức, agent có thể ghi nhận dữ liệu sai dù đã lưu đúng nguồn hiển thị. Với giao dịch thực, cần đối chiếu tài khoản với danh sách người nhận được xác thực độc lập hoặc yêu cầu chủ thẻ xác nhận trước khi gửi.

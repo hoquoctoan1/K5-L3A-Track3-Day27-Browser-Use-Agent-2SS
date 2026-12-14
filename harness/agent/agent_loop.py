@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 from harness.agent.cashier_prep import prepare_cashier
 from harness.agent.catalog import catalog_step
-from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.lock_helpers import is_unlock, lock_target, wheel_state
 from harness.agent.preservation import prepare_preservation, preservation_prompt
 from harness.agent.shelf_vision import inspect_shelf, verify_closeup
 from harness.runtime.types import Snapshot, StepContext
@@ -38,7 +38,8 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
             # Runtime expands this into ordinary ref actions, each still gated and executed normally.
             return {"type": "set_lock_wheels", "code": target,
                     "reason": "Đặt bánh số theo thẻ ngăn đã đọc và mã tem ứng viên; chưa xác thực mã tem cho thanh toán."}
-        unlocks = [r for r in snapshot.get("refs") or [] if str(r.get("name") or "").casefold().startswith("mở chốt")]
+        unlocks = [r for r in snapshot.get("refs") or []
+                   if r.get("role") == "button" and is_unlock(r.get("name"))]
         if len(unlocks) == 1:
             item = unlocks[0]
             return {"type": "click_ref", "ref": item["ref"], "role": item.get("role", "button"),

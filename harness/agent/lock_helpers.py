@@ -6,6 +6,15 @@ from unicodedata import normalize
 from typing import Any, Mapping
 
 
+def catalog_label(value: Any) -> str:
+    """Compare visible labels canonically without changing the browser's raw refs."""
+    return " ".join(normalize("NFC", str(value or "")).split())
+
+
+def is_unlock(value: Any) -> bool:
+    return bool(re.match(r"^Mở chốt\b", catalog_label(value), re.I))
+
+
 def wheel_state(snapshot: Mapping[str, Any]) -> str | None:
     # Canonicalize each ARIA line independently; preserve status boundaries and duplicates.
     tree = normalize("NFC", str(snapshot.get("ax_tree") or ""))

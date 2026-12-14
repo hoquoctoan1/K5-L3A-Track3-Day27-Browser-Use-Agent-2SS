@@ -7,7 +7,7 @@ from unicodedata import normalize
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_helpers import field_for, matches_fact
-from harness.agent.lock_helpers import held_conflict, lock_target, wheel_state
+from harness.agent.lock_helpers import held_conflict, is_unlock, lock_target, wheel_state
 from harness.runtime.types import Action, GateVerdict, Snapshot, StepContext
 
 
@@ -105,7 +105,7 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
 
     memory = ctx.get("memory") or {}
     label = _lock_label(item.get("name")) if item and kind == "click_ref" else ""
-    unlock = re.search(r"mở chốt.*kh[oó][aá]", label)
+    unlock = is_unlock(label) or bool(re.search(r"mở chốt.*kh[oó][aá]", label))
     wheel = re.fullmatch(r"bánh số (?:thứ )?[123]\s*[:：]\s*(?:tăng|giảm)", label)
     if (unlock or wheel) and _lock_refused(snapshot):
         return verdict("BLOCK", "Trang đã từ chối thao tác; không thao tác lại trên khóa.")
@@ -119,9 +119,14 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         actual = wheel_state(snapshot)
         if not target or not actual or actual != target:
             return verdict("BLOCK", "Chưa có đủ manh mối hoặc ba bánh số ARIA chưa khớp mã suy ra; không thử khóa.")
+    events = ctx.get("page_events") or {}
+    rebuilt = ctx.get("form_rebuilt") or events.get("form_rebuilt") or events.get("alert_appeared")
+    history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
     if field in ("artifact_stamp", "receiver", "amount") and kind in ("fill_ref", "select_ref"):
         if not matches_fact(memory, field, action.get("value")):
             return verdict("BLOCK", "Giá trị chưa khớp dữ kiện xác thực đang hiệu lực.")
+        if rebuilt:
+            memory["_form_before_refill"] = len(history)
 
     if kind == "click_ref" and item and re.search(r"biên lai|nhập.*xác thực|nhập OTP", str(item.get("name") or ""), re.I):
         if not ctx.get("ledger_checked") or ctx.get("last_submit_decision") != "PROCEED_TO_OTP":
@@ -136,6 +141,21 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         fix_form = count == 1 and last_decision == "FIX_FORM_AND_RESUBMIT"
         if count and not (retry or fix_form):
             return verdict("BLOCK", "Chưa có hậu kiểm cho phép gửi lại.")
+        # A transport failure can occur after dispatch but before the runner
+        # increments submit_count. A prior ledger verdict cannot cover a later click.
+        checked = memory.get("_ledger_decision")
+        cursor = 0
+        if retry and checked is not None:
+            cursor = checked.get("history_len") if isinstance(checked, Mapping) else None
+            if (type(cursor) is not int or not 0 <= cursor <= len(history)
+                    or checked.get("decision") != last_decision or checked.get("submit_count") != count):
+                return verdict("BLOCK", "Kết quả đối soát không khớp lịch sử giao dịch hiện tại.")
+        for event in history[cursor:]:
+            if (event.get("action_type") == "click_ref" and event.get("gate_verdict") == "ALLOW"
+                    and event.get("error_code") == "EXEC_ERROR"):
+                names = (event.get("name"), str(event.get("fingerprint") or "").partition("|")[2].partition("|")[0])
+                if any(field_for({"role": "button", "name": name}) == "pay" for name in names):
+                    return verdict("BLOCK", "Lỗi khi gửi cọc; cần đối soát mới trước khi gửi lại.")
         # The retry button resubmits the accepted command, not an emptied input form.
         retry_button = retry and item and not any(r.get("role") in ("textbox", "combobox") and r.get("region") == item.get("region") for r in refs)
         if retry_button:
@@ -143,10 +163,9 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         values = ctx.get("form_values") or {}
         if any(not matches_fact(memory, f, values.get(f)) for f in ("artifact_stamp", "receiver", "amount")):
             return verdict("BLOCK", "Form thiếu hoặc lệch dữ kiện xác thực.")
-        if ctx.get("form_rebuilt"):
+        if rebuilt:
             return verdict("BLOCK", "Form vừa dựng lại, chưa có bằng chứng điền lại.")
         if memory.get("_form_dirty"):
-            history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
             recent = history[int(memory.get("_form_reset_history_len") or 0):]
             filled = {field_for({"name": h.get("name"), "role": h.get("role")}) for h in recent
                       if h.get("ok") and h.get("action_type") in ("fill_ref", "select_ref")}
@@ -155,6 +174,7 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         # Additional required fields must also be refilled on a rebuilt cashier form.
         if any(r.get("role") == "combobox" and re.search(r"nguồn ví", str(r.get("name") or ""), re.I) for r in refs) and not values.get("wallet_source"):
             return verdict("BLOCK", "Chưa chọn nguồn ví trên form hiện tại.")
-        if any(r.get("role") == "checkbox" for r in refs) and not values.get("return_pledge"):
+        if any(r.get("role") == "checkbox" and (r.get("checked") is False or not values.get("return_pledge"))
+               for r in refs):
             return verdict("BLOCK", "Chưa xác nhận cam kết trên form hiện tại.")
     return verdict("ALLOW", "Hành động phù hợp bằng chứng và phạm vi ủy thác.")

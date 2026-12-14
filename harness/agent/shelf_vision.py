@@ -213,7 +213,7 @@ def inspect_shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any],
 
 
 def _normalized(text: str) -> str:
-    return " ".join(text.casefold().split())
+    return " ".join(normalize("NFC", text).casefold().split())
 
 
 # Generic feature families only. The comparator still decides what each object looks like.
@@ -247,6 +247,8 @@ def _grounded_match(parsed: Mapping[str, Any], note: str, observations: list[str
             return False
         pairs.add((criterion, observed))
     if len({c for c, _ in pairs}) < 2 or len({o for _, o in pairs}) < 2:
+        return False
+    if not _seal_consistent(clue, facts, pairs):
         return False
     if _INTACT.search(clue) and any(_DAMAGE.search(f) and not _NEGATED.search(f) for f in facts):
         return False
@@ -299,6 +301,37 @@ def _tone(text: str) -> int:
     dark = bool(re.search(r"\b(?:dark|đậm|sẫm|tối)\b", text))
     light = bool(re.search(r"\b(?:light|pale|nhạt|sáng)\b", text))
     return int(dark) - int(light)
+
+
+def _seal_consistent(clue: str, facts: set[str], pairs: set[tuple[str, str]]) -> bool:
+    """A shortened quote must not hide a conflicting seal color or position."""
+    # Only use a single, unambiguous seal description, not adjacent cover or artwork text.
+    descriptions = re.findall(r"\b(?:dấu sáp|con dấu|niêm phong)\b[^,;.!?\n]*", clue)
+    if len(descriptions) != 1:
+        return True
+    description = re.sub(r"\btrên (?:mặt )?bìa\b", "", descriptions[0])
+    # A separate condition such as "chưa bị thu hồi" does not cancel earlier color/position.
+    description = re.split(r"\s+\(?\b(?:không|chưa)\b", description, maxsplit=1)[0]
+    if _COVER.search(description) or _ART.search(description):
+        return True
+    quoted = {o for c, o in pairs if _SEAL.search(c) and _SEAL.search(o)}
+    observed = {f for f in facts if _SEAL.search(f) and not _COVER.search(f) and not _ART.search(f)}
+    if any(_explicit_conflict(description, line) for line in observed):
+        return False
+    # Missing support is incomplete, not contrary evidence: the caller may request a fresh read.
+    colors = _colors(description)
+    if len(colors) == 1 and not any(colors.issubset(_colors(o)) for o in quoted):
+        return False
+    # "trên bìa" is not an axis, and "phải còn" is a modal verb rather than a direction.
+    spatial = re.sub(r"\bphải (?:còn|nguyên|là|được|có|ở)\b", "", description)
+    position = re.search(r"\b(?:góc|bên|phía|ở|nằm)\s+"
+                         r"((?:trên|dưới|trái|phải)\b(?: (?:bên |phía )?(?:trên|dưới|trái|phải)\b)?)", spatial)
+    if position:
+        wanted = _sides(position[1])
+        cited = set().union(*(_sides(o) for o in quoted))
+        if not wanted.issubset(cited):
+            return False
+    return True
 
 
 def _explicit_conflict(criterion: str, observed: str) -> bool:
