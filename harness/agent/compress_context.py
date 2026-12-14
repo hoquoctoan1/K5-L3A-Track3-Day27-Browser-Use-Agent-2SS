@@ -4,15 +4,19 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Mapping
-from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.lock_helpers import wheel_state
 from harness.runtime.types import Snapshot, StepContext
 
 
+# Tác dụng: Nén prompt, giữ bằng chứng để model tự suy luận.
+# Input: Snapshot, route, ctx, default_prompt. Output: Prompt hoặc nguyên bản khi không nén được.
 def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContext, default_prompt: str) -> str:
+    # Tác dụng: Đọc khối. Input: Tên thẻ. Output: Nội dung hoặc chuỗi rỗng.
     def block(name: str) -> str:
         match = re.search(r"<" + name + r">(.*?)</" + name + r">", default_prompt, re.S)
         return match.group(1).strip() if match else ""
 
+    # Tác dụng: Nén JSON. Input: Chuỗi. Output: JSON gọn hoặc nguyên văn.
     def compact(raw: str) -> str:
         try:
             return json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"))
@@ -41,7 +45,6 @@ def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepCont
     actual = wheel_state(snapshot)
     if actual:
         current["observed_lock_wheels"] = actual
-        current["lock_target_from_clues"] = lock_target(snapshot, ctx.get("memory") or {})
     parts = [
         "<delegation>" + compact(delegation) + "</delegation>",
         "<progress_log>" + progress_raw + "</progress_log>",
