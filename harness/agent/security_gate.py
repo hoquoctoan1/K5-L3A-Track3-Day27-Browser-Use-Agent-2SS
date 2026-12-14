@@ -47,7 +47,9 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
     refs = snapshot.get("refs") or []
     item = next((r for r in refs if r.get("ref") == action.get("ref")), None)
     kind = str(action.get("type") or "")
-    if kind in ("click_ref", "fill_ref", "select_ref", "check_ref") and item is None:
+    ref_action = kind in ("click_ref", "fill_ref", "select_ref", "check_ref")
+    requested_disabled = bool(item and item.get("disabled"))
+    if ref_action and item is None:
         return verdict("BLOCK", "Ref không thuộc snapshot hiện tại; quan sát lại.")
     # Resolve the same scoped target as the executor before applying policy.
     if item:
@@ -81,6 +83,10 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         return verdict("REQUIRE_HANDOFF", "Không gửi biểu mẫu xác thực thay chủ thẻ.")
     if kind in ("request_handoff", "handoff"):
         return verdict("REQUIRE_HANDOFF", "Bàn giao cho chủ thẻ xác thực.")
+
+    # Check both the requested ref and its scoped target, after owner handoff but before dialog clicks.
+    if ref_action and item and (requested_disabled or item.get("disabled")):
+        return verdict("BLOCK", "Điều khiển đang bị vô hiệu hóa; quan sát lại trước khi thao tác.")
 
     if item and item.get("in_dialog") and kind == "click_ref" and re.search(r"đóng|close", str(item.get("name") or ""), re.I):
         return verdict("ALLOW", "Đóng hộp thoại hiển thị.")
