@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 from harness.agent.catalog import catalog_step
 from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.preservation import prepare_preservation, preservation_prompt
 from harness.runtime.types import Snapshot, StepContext
 
 ACTION_TYPES = frozenset({
@@ -17,6 +18,9 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
     catalog = catalog_step(snapshot, route, ctx)
     if catalog is not None:
         return catalog
+    preparation = prepare_preservation(snapshot, ctx)
+    if preparation is not None:
+        return preparation
     memory = ctx.get("memory") or {}
     target = lock_target(snapshot, memory)
     actual = wheel_state(snapshot)
@@ -33,7 +37,7 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
                     "reason": "Ba trạng thái bánh số ARIA đã khớp mã suy ra từ manh mối; mở chốt đúng một lần."}
 
     system = llm_tools["compose_system_prompt"](route.get("context_id"))
-    prompt = str(ctx.get("compressed_prompt") or "")
+    prompt = preservation_prompt(snapshot, ctx, str(ctx.get("compressed_prompt") or ""))
     for attempt in range(2):
         try:
             response = llm_tools["call_chat"](
