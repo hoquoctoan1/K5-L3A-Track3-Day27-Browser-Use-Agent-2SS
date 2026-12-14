@@ -76,29 +76,7 @@ def update_memory(
     memory: dict[str, Any],
     ctx: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Chưng cất dữ kiện từ `snapshot` vào Bộ nhớ 3 ngăn (`verified_facts`, `unverified_hypotheses`, `tried_actions_log`).
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k Memory   # $0, thuần Python < 0.1s không cần mở trình duyệt
-
-    Bản nền đang chạy (Naive Baseline):
-      Khởi tạo sạch 3 ngăn bằng `ensure_memory_structure(memory)` để tuyệt đối không lỗi `KeyError`
-      và trả lại `memory`, NHƯNG chưa trích xuất tài khoản/mức cọc từ Khay ví, chưa kiểm bằng chứng
-      mở khóa đồng trước khi thăng cấp mã tem `LC-xx`, và chưa hạ trạng thái biểu mẫu (`needs_reverify`)
-      khi `page_events` báo `alert_appeared` hoặc `form_rebuilt`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Hàm thuần Python (không nhận `page`, không import `perception.py`), trả về `dict` bộ nhớ đã cập nhật.
-      - Nhóm A (Nâng cấp có bằng chứng): mã tem `LC-xx` nhìn thấy khi ổ khóa đồng ĐANG KHÓA chỉ nằm trong
-        `unverified_hypotheses`; chỉ thăng cấp lên `verified_facts` (`durability="durable"`) sau khi có bằng chứng mở khóa.
-      - Nhóm D (Hạn dùng theo sự kiện): khi có `alert_appeared` / `form_rebuilt`, hạ trạng thái biểu mẫu
-        (`ephemeral`) sang `status="needs_reverify"` nhưng GIỮ NGUYÊN mọi sự thật bền (`durable`) xuyên phòng.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Bạn hoàn toàn tự do đặt tên khóa bên trong `verified_facts` và thiết kế cơ chế phát hiện form đã
-      điền lại đủ trường (dựa trên `tried_actions_log`, `statuses`, hay tổ hợp điều khiển). Máy chấm kiểm
-      theo hành vi thực tế qua cặp phép thử đối ngẫu A–D chứ không khóa tên khóa nội bộ.
-    """
+    """Distill evidenced facts and invalidate ephemeral form state after DOM errors."""
     ensure_memory_structure(memory)
     text = str(snapshot.get("text") or "")
     refs = snapshot.get("refs") or []
@@ -107,16 +85,72 @@ def update_memory(
     step = int((ctx or {}).get("step_index") or 0)
     events = _read_page_events(memory, ctx)
 
-    # [Bước TODO 3.1] — Trích dữ kiện bền (`durability="durable"`, `channel="dom_text"`) từ Khay ví
-    # (tài khoản nhận cọc `TK-...`, mức cọc quy định) & Ngăn thẻ đồng (chữ số ngăn kệ).
-    # Lưu ý: nếu test khởi đầu từ giữa chừng có nạp sẵn `memory["selected_stamp"]`, hãy bảo toàn nó.
+    # Evidence timestamps follow snapshot IDs, including the post-submit capture.
+    capture = re.fullmatch(r"s(\d+)", str(snapshot.get("snapshot_id") or ""))
+    if capture:
+        step = int(capture.group(1))
+    for key, pattern in (
+        ("wallet_receiver", r"Tài khoản nhận[^\n:]*[:\s]+(TK-(?:(?!Copy)[A-Z0-9-])+)"),
+        ("deposit_amount", r"Mức cọc quy định\s*:?\s*([\d.,\s]+)\s*(?:đ|VND)"),
+        ("drawer_digit", r"Ngăn kệ số\s*:\s*(\d)\b"),
+    ):
+        match = re.search(pattern, text, re.I)
+        if match:
+            value = match.group(1).strip()
+            if key == "deposit_amount":
+                value = re.sub(r"\D", "", value)
+            _put_verified(memory, key, value, durability="durable", channel="dom_text",
+                          step=step, exact_text=match.group(0))
 
-    # [Bước TODO 3.2] — Nhóm phép thử A: Khi mở cận cảnh sách thấy mã tem `LC-xx` mà Hộp khóa đồng
-    # CHƯA mở -> chỉ gọi `_put_unverified(...)`; CHỈ thăng cấp bằng `_put_verified(..., durability="durable")`
-    # khi DOM xác nhận đã mở khóa thành công (hoặc có bằng chứng cầm ấn bản đã mở khóa).
+    proof = "\n".join([text, *statuses])
+    unlocked = bool(re.search(r"đã mở (?:khóa|khoá)|(?:khóa|khoá).*đã mở|ấn bản đang cầm", proof, re.I))
+    # Form select options are choices, never evidence that an edition was acquired.
+    stamp = re.search(r"\bLC-\d+\b", text)
+    in_book = any(re.search(r"cận cảnh.*ấn bản|hộp kh[oó]á|hộp khoá", str(r.get("region") or ""), re.I) for r in refs)
+    in_book = in_book or bool(re.search(r"gáy sách|mã tem:|ấn bản đang cầm", text, re.I))
+    if stamp and (unlocked or in_book):
+        value = stamp.group(0)
+        if unlocked:
+            _put_verified(memory, "selected_stamp", value, durability="durable",
+                          channel="dom_text", step=step, exact_text=text)
+            memory["selected_stamp"] = value
+            memory["unverified_hypotheses"][:] = [
+                x for x in memory["unverified_hypotheses"] if x.get("key") != "selected_stamp"
+            ]
+        elif not any(isinstance(v, Mapping) and v.get("value") == value and v.get("status") == "verified_active"
+                     for v in memory["verified_facts"].values()):
+            _put_unverified(memory, "selected_stamp", value, step=step, exact_text=text)
 
-    # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
-    # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
-    # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    _ = (re, text, refs, alerts, statuses, step, events, _put_unverified, _put_verified)
+    # Successful unlock may navigate immediately: use the recorded action plus room transition.
+    history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
+    last = history[-1] if history else {}
+    candidates = [x for x in memory["unverified_hypotheses"] if x.get("key") == "selected_stamp"]
+    if events["room_changed"] and last.get("ok") and re.search(r"mở.*(?:chốt|khóa|khoá)", str(last.get("name") or ""), re.I) and len(candidates) == 1:
+        candidate = candidates[0]
+        _put_verified(memory, "selected_stamp", str(candidate["value"]), durability="durable",
+                      channel="action_result", step=step, exact_text=str(last.get("detail") or last.get("name")))
+        memory["selected_stamp"] = candidate["value"]
+        memory["unverified_hypotheses"].remove(candidate)
+
+    form_refs = [r for r in refs if r.get("role") in ("textbox", "combobox", "checkbox")]
+    signature = tuple((r.get("ref"), r.get("fingerprint")) for r in form_refs)
+    # A new error invalidates form state once; an unchanged banner must not erase refill progress.
+    error_signature = (tuple(alerts), tuple(r.get("name") for r in form_refs if r.get("aria_invalid")))
+    new_error = bool(alerts or any(r.get("aria_invalid") for r in form_refs)) and error_signature != memory.get("_last_form_error")
+    if events["form_rebuilt"] or events["alert_appeared"] or new_error:
+        if not memory.get("_form_dirty") or new_error:
+            memory["_form_reset_history_len"] = len(history)
+        memory["_form_dirty"] = True
+        memory["_form_invalidated_step"] = step
+        for fact in memory["verified_facts"].values():
+            if isinstance(fact, dict) and fact.get("durability") == "ephemeral":
+                fact["status"] = "needs_reverify"
+        _put_verified(memory, "form_ready", "false", durability="ephemeral",
+                      channel="action_result", step=step, status="needs_reverify")
+    if any(re.search(r"đã điền lại.*(?:đầy đủ|biểu mẫu)|đã.*đầy đủ.*biểu mẫu", s, re.I) for s in statuses):
+        memory["_form_dirty"] = False
+        _put_verified(memory, "form_ready", "true", durability="ephemeral",
+                      channel="dom_text", step=step, exact_text="\n".join(statuses))
+    memory["_last_form_error"] = error_signature
+    memory["_last_form_signature"] = signature
     return memory
