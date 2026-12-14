@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping
+from harness.agent.cashier_prep import prepare_cashier
 from harness.agent.catalog import catalog_step
 from harness.agent.lock_helpers import lock_target, wheel_state
 from harness.agent.preservation import prepare_preservation, preservation_prompt
+from harness.agent.shelf_vision import inspect_shelf, verify_closeup
 from harness.runtime.types import Snapshot, StepContext
 
 ACTION_TYPES = frozenset({
@@ -17,10 +19,17 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
                    llm_tools: Mapping[str, Callable[..., Any]]) -> dict[str, Any] | None:
     catalog = catalog_step(snapshot, route, ctx)
     if catalog is not None:
+        if catalog.get("type") == "_inspect_shelf":
+            return inspect_shelf(snapshot, ctx, llm_tools)
+        if catalog.get("type") == "_verify_shelf":
+            return verify_closeup(snapshot, ctx, llm_tools, catalog["close"])
         return catalog
     preparation = prepare_preservation(snapshot, ctx)
     if preparation is not None:
         return preparation
+    cashier = prepare_cashier(snapshot, ctx)
+    if cashier is not None:
+        return cashier
     memory = ctx.get("memory") or {}
     target = lock_target(snapshot, memory)
     actual = wheel_state(snapshot)
