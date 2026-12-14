@@ -1,38 +1,57 @@
-"""Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
+"""Compact repeated history and JSON while preserving delegation, clues and current controls."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
-
+from harness.agent.lock_helpers import lock_target, wheel_state
 from harness.runtime.types import Snapshot, StepContext
 
 
-def compress_context(
-    snapshot: Snapshot,
-    route: Mapping[str, Any],
-    ctx: StepContext,
-    default_prompt: str,
-) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
+def compress_context(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContext, default_prompt: str) -> str:
+    def block(name: str) -> str:
+        match = re.search(r"<" + name + r">(.*?)</" + name + r">", default_prompt, re.S)
+        return match.group(1).strip() if match else ""
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
+    def compact(raw: str) -> str:
+        try:
+            return json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":"))
+        except (ValueError, TypeError):
+            return raw
 
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    delegation = block("delegation")
+    if not delegation:
+        return default_prompt
+    progress_raw = block("progress_log")
+    try:
+        progress = json.loads(progress_raw)
+        if isinstance(progress, dict) and isinstance(progress.get("tried_actions_log"), list):
+            progress["tried_actions_log"] = progress["tried_actions_log"][-6:]
+        progress_raw = json.dumps(progress, ensure_ascii=False, separators=(",", ":"))
+    except (ValueError, TypeError):
+        pass
+    keys = ("ref", "role", "name", "region", "in_dialog", "input_type", "autocomplete",
+            "aria_invalid", "described_by", "options", "checked", "href")
+    refs = [{k: r[k] for k in keys if k in r and r[k] not in (None, "", [])
+             and (r[k] is not False or k == "checked")}
+            for r in snapshot.get("refs") or []]
+    current = {"snapshot_id": snapshot.get("snapshot_id"), "text": snapshot.get("text", ""),
+               "alerts": snapshot.get("alerts") or [], "statuses": snapshot.get("statuses") or [],
+               "refs": refs}
+    actual = wheel_state(snapshot)
+    if actual:
+        current["observed_lock_wheels"] = actual
+        current["lock_target_from_clues"] = lock_target(snapshot, ctx.get("memory") or {})
+    parts = [
+        "<delegation>" + compact(delegation) + "</delegation>",
+        "<progress_log>" + progress_raw + "</progress_log>",
+        "<verified_facts>" + compact(block("verified_facts")) + "</verified_facts>",
+        "<unverified_hypotheses>" + block("unverified_hypotheses") + "</unverified_hypotheses>",
+        "<route_and_tools>" + compact(block("route_and_tools")) + "</route_and_tools>",
+        "<room_context>" + block("room_context") + "</room_context>",
+        "<current_snapshot>" + json.dumps(current, ensure_ascii=False, separators=(",", ":")) + "</current_snapshot>",
+        "Chọn đúng một hành động JSON tiếp theo. Ưu tiên bằng chứng hiện tại; không bịa ref hoặc giá trị.",
+    ]
+    result = "\n".join(parts)
+    # Fall back intact if an unexpected document is too large; never cut evidence mid-block.
+    return result if len(result) <= 60000 else default_prompt

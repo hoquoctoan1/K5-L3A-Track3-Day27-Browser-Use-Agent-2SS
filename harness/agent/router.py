@@ -19,12 +19,13 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     labels = "\n".join(str(r.get("name") or "") + " " + str(r.get("region") or "") for r in refs)
     visual = len(img_refs) >= 4
     context = None
-    if has_otp_input or re.search(r"thu ngân|khay ví|sổ giao dịch|tài khoản nhận|đặt cọc", labels, re.I):
-        context = "thu_ngan"
-    elif re.search(r"bao gói|ngăn tủ|khí áp|quy chế|hồ sơ", labels, re.I):
-        context = "khi_ap"
-    elif visual or re.search(r"hộp kh[oó]á|hộp khoá|ngăn thẻ|tờ dặn|bánh số", labels, re.I):
+    # Prefer the active puzzle's objects; a locked exit can name the NEXT room.
+    if visual or re.search(r"bánh số|hộp kh[oó][aá]|ngăn thẻ|tờ dặn", labels, re.I):
         context = "muc_luc"
+    elif has_otp_input or re.search(r"máy thu ngân|khay ví|sổ giao dịch|tài khoản nhận|biểu mẫu đặt cọc", labels, re.I):
+        context = "thu_ngan"
+    elif re.search(r"bao gói|ngăn tủ|trạm điều khiển|quy chế|hồ sơ", labels, re.I):
+        context = "khi_ap"
     elif any(r.get("input_type") == "password" for r in refs) or re.search(r"kiểm thẻ|đăng nhập", labels, re.I):
         context = "tien_sanh"
     risk = has_alert or context in ("thu_ngan", "khi_ap")
@@ -34,7 +35,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": model,
         "reasoning_effort": "medium" if failures >= 2 or upgrade_requested else "low",
-        "max_output_tokens": 1200 if risk or failures >= 2 else 800,
+        # The puzzle planner spends part of this cap on reasoning before emitting JSON.
+        "max_output_tokens": 1600 if context == "muc_luc" else (1200 if risk or failures >= 2 else 800),
         "temperature": 0.0,
         "send_image": visual,
         "use_visual_decision": visual,

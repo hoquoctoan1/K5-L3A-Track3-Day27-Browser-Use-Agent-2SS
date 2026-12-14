@@ -30,7 +30,7 @@
 2. Mở Ngăn thẻ, kéo ngăn nếu cần để đọc chữ số ngăn kệ. Cất cận cảnh, bật đèn để kệ ảnh hiển thị rõ.
 3. Khi kệ có nhiều ảnh mà chữ không mô tả bìa, dùng visual_triage_shelf. Đọc vision_shelf_result trong route_and_tools rồi chọn đúng vị trí; không gọi lại công cụ khi đã có kết quả phù hợp và không đoán vị trí.
 4. Đọc mã tem ở gáy ấn bản đã chọn. Đây mới là giả thuyết. Đọc hướng dẫn ổ khóa của phiên; ghép chữ số ngăn và phần mã tem đúng như hướng dẫn.
-5. Mở hộp khóa, dùng set_lock_wheels theo giao thức hệ thống khi có; nếu xoay từng bánh, theo dõi trạng thái hiện tại để xoay đúng. Chỉ mở chốt khi đủ manh mối, không thử mã ngẫu nhiên.
+5. Mở hộp khóa, ưu tiên set_lock_wheels theo giao thức hệ thống để runtime xoay bằng thao tác chuẩn, không gọi model cho từng nấc. Lấy trạng thái hiện tại từ các status ARIA mang nhãn Bánh số 1/2/3, không đếm chuỗi 0..9 của hiệu ứng hình ảnh và không suy từ lời giải thích cũ. Chỉ mở chốt khi ba trạng thái ARIA khớp mã suy ra từ manh mối; không thử mã ngẫu nhiên.
 6. Chỉ sau bằng chứng mở khóa thành công hoặc chuyển phòng đã được xác nhận mới dùng mã tem như dữ kiện bền. Không xem mã tem trong danh sách lựa chọn form là bằng chứng đã nhận ấn bản.
 
 ## [CONTEXT: khi_ap]

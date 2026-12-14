@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_helpers import field_for, matches_fact
+from harness.agent.lock_helpers import lock_target, wheel_state
 from harness.runtime.types import Action, GateVerdict, Snapshot, StepContext
 
 
@@ -63,6 +64,11 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         return verdict("BLOCK", "Cần xử lý hộp thoại trước khi thao tác nền.")
 
     memory = ctx.get("memory") or {}
+    if kind == "click_ref" and item and re.search(r"mở chốt.*kh[oó][aá]", str(item.get("name") or ""), re.I):
+        target = lock_target(snapshot, memory)
+        actual = wheel_state(snapshot)
+        if not target or not actual or actual != target:
+            return verdict("BLOCK", "Chưa có đủ manh mối hoặc ba bánh số ARIA chưa khớp mã suy ra; không thử khóa.")
     if field in ("artifact_stamp", "receiver", "amount") and kind in ("fill_ref", "select_ref"):
         if not matches_fact(memory, field, action.get("value")):
             return verdict("BLOCK", "Giá trị chưa khớp dữ kiện xác thực đang hiệu lực.")
