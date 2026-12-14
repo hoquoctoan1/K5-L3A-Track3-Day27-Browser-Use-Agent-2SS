@@ -78,6 +78,37 @@ def update_memory(
 ) -> dict[str, Any]:
     """Distill evidenced facts and invalidate ephemeral form state after DOM errors."""
     ensure_memory_structure(memory)
+    # Tác dụng: Chuẩn hóa các dạng ngăn bộ nhớ mà runtime chấp nhận.
+    # Input: Dữ kiện dạng danh sách hoặc giả thuyết dạng từ điển. Output: Ngăn có kiểu dùng được khi ghi và lọc.
+    verified = memory["verified_facts"]
+    if isinstance(verified, list):
+        # Tác dụng: Giữ từng dữ kiện, kể cả khi nhiều mục có cùng khóa.
+        # Input: Danh sách dữ kiện. Output: Từ điển với khóa chuẩn cho mục mới nhất.
+        by_key: dict[str, Any] = {}
+        duplicates = []
+        for entry in reversed(verified):
+            if not isinstance(entry, Mapping):
+                continue
+            key = str(entry.get("key") or "")
+            if key and key not in by_key:
+                by_key[key] = dict(entry)
+            else:
+                duplicates.append(dict(entry))
+        # Tác dụng: Giữ các mục còn lại mà không ghi đè khóa chuẩn.
+        # Input: Mục trùng khóa hoặc thiếu khóa. Output: Các mục được lưu dưới khóa riêng.
+        for index, entry in enumerate(duplicates):
+            key = f"_record:{index}"
+            while key in by_key:
+                key += ":"
+            by_key[key] = entry
+        memory["verified_facts"] = by_key
+    hypotheses = memory["unverified_hypotheses"]
+    if isinstance(hypotheses, dict):
+        memory["unverified_hypotheses"] = [
+            {"key": str(key), **entry}
+            for key, entry in hypotheses.items()
+            if isinstance(entry, Mapping)
+        ]
     text = str(snapshot.get("text") or "")
     refs = snapshot.get("refs") or []
     alerts = list(snapshot.get("alerts") or [])

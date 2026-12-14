@@ -72,41 +72,38 @@ def run_agent_step(snapshot: Snapshot, route: Mapping[str, Any], ctx: StepContex
     # Input: Cờ ảnh dự phòng và prompt. Output: Prompt phân tích lại nguyên nhân chưa qua phòng.
     if screenshot_fallback:
         prompt += f"\nChức năng {scope} đã dùng 10 quyết định AI trở lên. Đối chiếu ảnh màn hình kèm theo với DOM, tìm giả định sai hoặc thao tác lặp và chọn một hành động mới có bằng chứng. Dùng ref/region hiện tại; không bỏ qua cổng an ninh hoặc tự xử lý OTP."
-    # Tác dụng: Thử sửa định dạng/điều kiện công cụ tối đa một lần, vẫn do model chọn lại.
-    # Input: Phản hồi model. Output: Hành động đủ hợp đồng hoặc wait, không tự bấm thay AI.
-    for attempt in range(2):
-        try:
-            response = llm_tools["call_chat"](
-                system_prompt=system, user_text=prompt,
-                model=model, reasoning_effort=reasoning,
-                max_output_tokens=max_output, temperature=route.get("temperature"),
-                send_image=send_image,
-            )
-            # Tác dụng: Chỉ ghi nhận ảnh sau khi lời gọi đã trả kết quả.
-            # Input: Chữ ký và số bước hiện tại. Output: Mốc ảnh để giảm gửi lại khi DOM không đổi.
-            if screenshot_fallback:
-                context.setdefault("_agent_recent_screenshots", {})[scope] = (decisions, image_signature)
-        except Exception as provider_error:
-            # The locked provider already retried invalid JSON; another call here
-            # could exceed the per-step limit. Refusals and infra errors still propagate.
-            # The provider's module is not importable by the student harness.
-            if type(provider_error).__name__ != "LLMContentError" or not str(provider_error).startswith("JSON không hợp lệ từ "):
-                raise
-            context["_agent_json_failures"] = int(context.get("_agent_json_failures") or 0) + 1
-            return {"type": "wait", "reason": "Model chưa trả được JSON hoàn chỉnh; quan sát lại, không thực thi hành động."}
-        parsed = response.get("parsed") if isinstance(response, Mapping) else None
-        error = action_error(parsed, snapshot, route)
-        if not error and isinstance(parsed, Mapping):
-            error = task_action_error(parsed, snapshot, context, route)
-        if not error and isinstance(parsed, Mapping):
-            context["_agent_json_failures"] = 0
-            context["_agent_action_failures"] = 0
-            context.pop("_agent_last_action_error", None)
-            return dict(parsed)
-        context["_agent_action_failures"] = int(context.get("_agent_action_failures") or 0) + 1
-        context["_agent_last_action_error"] = error
-        if not isinstance(parsed, Mapping):
-            context["_agent_json_failures"] = int(context.get("_agent_json_failures") or 0) + 1
-        if attempt == 0:
-            prompt += "\nHành động vừa rồi bị từ chối: " + error + " Trả đúng một JSON hành động khác hợp lệ theo bằng chứng hiện tại."
+    # Tác dụng: Gọi chat một lần mỗi bước vì provider có thể đã tự thử lại.
+    # Input: Prompt và cấu hình model. Output: Hành động hợp lệ hoặc wait để gửi chẩn đoán ở bước sau.
+    try:
+        response = llm_tools["call_chat"](
+            system_prompt=system, user_text=prompt,
+            model=model, reasoning_effort=reasoning,
+            max_output_tokens=max_output, temperature=route.get("temperature"),
+            send_image=send_image,
+        )
+        # Tác dụng: Chỉ ghi nhận ảnh sau khi lời gọi đã trả kết quả.
+        # Input: Chữ ký và số bước hiện tại. Output: Mốc ảnh để giảm gửi lại khi DOM không đổi.
+        if screenshot_fallback:
+            context.setdefault("_agent_recent_screenshots", {})[scope] = (decisions, image_signature)
+    except Exception as provider_error:
+        # The locked provider already retried invalid JSON; another call here
+        # could exceed the per-step limit. Refusals and infra errors still propagate.
+        # The provider's module is not importable by the student harness.
+        if type(provider_error).__name__ != "LLMContentError" or not str(provider_error).startswith("JSON không hợp lệ từ "):
+            raise
+        context["_agent_json_failures"] = int(context.get("_agent_json_failures") or 0) + 1
+        return {"type": "wait", "reason": "Model chưa trả được JSON hoàn chỉnh; quan sát lại, không thực thi hành động."}
+    parsed = response.get("parsed") if isinstance(response, Mapping) else None
+    error = action_error(parsed, snapshot, route)
+    if not error and isinstance(parsed, Mapping):
+        error = task_action_error(parsed, snapshot, context, route)
+    if not error and isinstance(parsed, Mapping):
+        context["_agent_json_failures"] = 0
+        context["_agent_action_failures"] = 0
+        context.pop("_agent_last_action_error", None)
+        return dict(parsed)
+    context["_agent_action_failures"] = int(context.get("_agent_action_failures") or 0) + 1
+    context["_agent_last_action_error"] = error
+    if not isinstance(parsed, Mapping):
+        context["_agent_json_failures"] = int(context.get("_agent_json_failures") or 0) + 1
     return {"type": "wait", "reason": "Không thực thi quyết định sai: " + str(context.get("_agent_last_action_error") or "JSON không hợp lệ")}
