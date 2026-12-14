@@ -7,6 +7,5 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
-| Thành viên 2 | | |
-| Thành viên 3 | | |
+| Thành viên 1 |26ai.toanhq@vinuni.edu.vn |2A202603668 |
+| Thành viên 2 |26ai.truongtx2@vinuni.edu.vn |2A202603617 |
