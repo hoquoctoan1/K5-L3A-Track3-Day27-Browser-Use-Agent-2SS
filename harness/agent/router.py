@@ -41,8 +41,10 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": model,
         "reasoning_effort": "medium" if failures >= 2 or upgrade_requested else "low",
-        # The puzzle planner spends part of this cap on reasoning before emitting JSON.
-        "max_output_tokens": 1600 if context == "muc_luc" else (1200 if risk or failures >= 2 else 800),
+        # The lobby's text planner shares its output limit between reasoning and action JSON.
+        "max_output_tokens": 1600 if context == "muc_luc" else (
+            1200 if context == "tien_sanh" or risk or failures >= 2 else 800
+        ),
         "temperature": 0.0,
         "send_image": visual,
         "use_visual_decision": visual,
