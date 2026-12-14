@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.lock_helpers import held_conflict, lock_target, wheel_state
 from harness.agent.shelf_vision import usable_button, visible_slot
 
 
@@ -69,6 +69,8 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
                   and re.fullmatch(r"LC-\d{2}", str(h.get("value") or ""))}
     approved = bool(state.get("verified_slot") and state.get("note") == memory.get("_catalog_note")
                     and len(candidates) == 1 and state.get("verified_stamp") in candidates)
+    if approved and held_conflict(snapshot, memory):
+        return settle("held-edition")
     close = one(r"^Cất lại:")
     if any(re.match(r"^Cất lại:", str(b.get("name") or ""), re.I) for b in buttons):
         if not close or not usable_button(close):

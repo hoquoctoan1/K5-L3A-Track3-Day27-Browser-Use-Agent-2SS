@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Callable, Mapping
+from unicodedata import normalize
 
 # Worst-case reserve: open the lock, advance three decimal wheels, confirm once.
 _LOCK_RESERVE = 1 + 3 * 9 + 1
@@ -18,7 +19,7 @@ _PREVIEW = re.compile(
 
 
 def visible_slot(name: str, *, enlarged: bool = False) -> str:
-    match = (_ZOOM if enlarged else _SLOT).search(name)
+    match = (_ZOOM if enlarged else _SLOT).search(normalize("NFC", name))
     return match[1] if match else ""
 
 
@@ -46,7 +47,7 @@ def shelf_options(snapshot: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     for item in refs:
         if float(item.get("opacity", 1.0)) < 0.05:
             continue
-        name = " ".join(str(item.get("name") or "").split())
+        name = normalize("NFC", " ".join(str(item.get("name") or "").split()))
         n = visible_slot(name)
         if not n:
             continue
@@ -96,10 +97,10 @@ def _rank_previews(snapshot: Mapping[str, Any], options: Mapping[str, Mapping[st
     """A single thumbnail pass orders reversible previews, never approves a book."""
     boxes = {}
     for image in snapshot.get("refs") or []:
-        match = _SLOT.search(str(image.get("name") or ""))
-        if image.get("role") == "img" and match and image.get("bbox") and float(image.get("opacity", 1)) >= 0.05:
-            boxes[match[1]] = image["bbox"]
-    choices = [{"ref": ref, "label": item["name"], "box": boxes.get(_SLOT.search(item["name"])[1])}
+        slot = visible_slot(str(image.get("name") or ""))
+        if image.get("role") == "img" and slot and image.get("bbox") and float(image.get("opacity", 1)) >= 0.05:
+            boxes[slot] = image["bbox"]
+    choices = [{"ref": ref, "label": item["name"], "box": boxes.get(visible_slot(item["name"]))}
                for ref, item in options.items()]
     try:
         result = llm_tools["call_chat"](
@@ -124,7 +125,7 @@ def _rank_previews(snapshot: Mapping[str, Any], options: Mapping[str, Mapping[st
     if not isinstance(order, list) or parsed.get("image_status", "visible") != "visible":
         return []
     # Never retain snapshot refs across DOM changes.
-    return [_SLOT.search(options[ref]["name"])[1] for ref in order if isinstance(ref, str) and ref in options]
+    return [visible_slot(options[ref]["name"]) for ref in order if isinstance(ref, str) and ref in options]
 
 
 def _discard_stamp(memory: dict[str, Any]) -> None:
@@ -148,7 +149,7 @@ def inspect_shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any],
     for key in ("blind_reading", "verified_slot", "verified_stamp"):
         state.pop(key, None)
     options = shelf_options(snapshot)
-    slots = {_SLOT.search(item["name"])[1]: item for item in options.values()}
+    slots = {visible_slot(item["name"]): item for item in options.values()}
     seen = set(state.get("opened_slots") or []) | set(state.get("rejected_slots") or [])
     seen.update(state.get("unavailable_slots") or [])
     available = [slot for slot in slots if slot not in seen]

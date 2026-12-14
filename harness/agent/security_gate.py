@@ -7,7 +7,7 @@ from unicodedata import normalize
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_helpers import field_for, matches_fact
-from harness.agent.lock_helpers import lock_target, wheel_state
+from harness.agent.lock_helpers import held_conflict, lock_target, wheel_state
 from harness.runtime.types import Action, GateVerdict, Snapshot, StepContext
 
 
@@ -27,15 +27,25 @@ def _lock_refused(snapshot: Snapshot) -> bool:
     ) for message in feedback)
 
 
-def _already_attempted(memory: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+def _lock_label(value: Any) -> str:
+    # Keep distinct objects distinct; only fold equivalent Vietnamese spellings of "khóa".
+    text = " ".join(normalize("NFC", str(value or "")).casefold().split())
+    return re.sub(r"\bkhoá\b", "khóa", text)
+
+
+def _already_attempted(memory: Mapping[str, Any], item: Mapping[str, Any], screen: int | None = None) -> bool:
     history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
+    name, region = _lock_label(item.get("name")), _lock_label(item.get("region"))
     for event in reversed(history):
         if event.get("room") != history[-1].get("room"):
             break
-        # Stale refs and blocked plans never dispatched a click. A transport error may have.
+        if screen is not None and event.get("screen_index", screen) != screen:
+            break
+        # A transport error may have dispatched. Stale refs and blocked plans never did.
         if (event.get("action_type") == "click_ref" and event.get("gate_verdict") == "ALLOW"
-                and event.get("name") == item.get("name") and event.get("region") == item.get("region")
-                and (event.get("ok") or event.get("error_code") == "EXEC_ERROR")):
+                and _lock_label(event.get("name")) == name and _lock_label(event.get("region")) == region
+                and (event.get("error_code") == "EXEC_ERROR"
+                     or (event.get("ok") and event.get("error_code") in (None, "", "OK")))):
             return True
     return False
 
@@ -94,14 +104,16 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         return verdict("BLOCK", "Cần xử lý hộp thoại trước khi thao tác nền.")
 
     memory = ctx.get("memory") or {}
-    label = normalize("NFC", str(item.get("name") or "")) if item and kind == "click_ref" else ""
-    label = " ".join(label.split())
-    unlock = re.search(r"mở chốt.*kh[oó][aá]", label, re.I)
-    wheel = re.fullmatch(r"Bánh số (?:thứ )?[123]: (?:tăng|giảm)", label, re.I)
+    label = _lock_label(item.get("name")) if item and kind == "click_ref" else ""
+    unlock = re.search(r"mở chốt.*kh[oó][aá]", label)
+    wheel = re.fullmatch(r"bánh số (?:thứ )?[123]\s*[:：]\s*(?:tăng|giảm)", label)
     if (unlock or wheel) and _lock_refused(snapshot):
         return verdict("BLOCK", "Trang đã từ chối thao tác; không thao tác lại trên khóa.")
+    # Consecutive wheel turns can be legitimate. Only the unlock itself is single-shot.
+    if wheel and held_conflict(snapshot, memory):
+        return verdict("BLOCK", "Tem đang cầm không khớp bằng chứng; không xoay bánh số.")
     if item and unlock:
-        if _already_attempted(memory, item):
+        if _already_attempted(memory, item, ctx.get("screen_index")):
             return verdict("BLOCK", "Chốt đã được gửi lệnh mở; không gửi lại khi chưa rõ kết quả.")
         target = lock_target(snapshot, memory)
         actual = wheel_state(snapshot)

@@ -50,6 +50,28 @@ def _ordered_rule(text: str) -> bool:
                 or re.search(rf"{formula}{drawer} *(?:và|với|,|;|–|—|-) +{pair}", text))
 
 
+def _stamp_candidates(memory: Mapping[str, Any]) -> set[str]:
+    hypotheses = memory.get("unverified_hypotheses") or []
+    entries = hypotheses.values() if isinstance(hypotheses, Mapping) else hypotheses
+    return {str(entry.get("value") or "") for entry in entries
+            if isinstance(entry, Mapping) and entry.get("key") == "selected_stamp"
+            and re.fullmatch(r"LC-\d{2}", str(entry.get("value") or ""))}
+
+
+def held_conflict(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> bool:
+    """A visible held-edition statement can veto, never supply, the preview's stamp."""
+    candidates = _stamp_candidates(memory)
+    if len(candidates) != 1:
+        return False
+    for source in [snapshot.get("text"), *(snapshot.get("statuses") or [])]:
+        for line in normalize("NFC", str(source or "")).splitlines():
+            held = re.fullmatch(r"(?:Thẻ kho xác nhận *[—–:-] *)?Ấn bản đang cầm *[:：] *(LC-[0-9]{2})[.!]?",
+                                " ".join(line.split()), re.I)
+            if held and held[1].upper() not in candidates:
+                return True
+    return False
+
+
 def lock_target(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> str | None:
     if not _ordered_rule(str(snapshot.get("text") or "")):
         return None
@@ -59,12 +81,8 @@ def lock_target(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> str |
     digit = str(drawer.get("value") or "")
     if not re.fullmatch(r"\d", digit):
         return None
-    hypotheses = memory.get("unverified_hypotheses") or []
-    entries = hypotheses.values() if isinstance(hypotheses, Mapping) else hypotheses
-    candidates = {str(entry.get("value") or "") for entry in entries
-                  if isinstance(entry, Mapping) and entry.get("key") == "selected_stamp"
-                  and re.fullmatch(r"LC-\d{2}", str(entry.get("value") or ""))}
-    if len(candidates) != 1:
+    candidates = _stamp_candidates(memory)
+    if len(candidates) != 1 or held_conflict(snapshot, memory):
         return None
     stamp = next(iter(candidates))
     # The live planner records cover verification. ScriptedLM has no vision state.
