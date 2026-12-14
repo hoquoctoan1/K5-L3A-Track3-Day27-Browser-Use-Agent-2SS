@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from unicodedata import normalize
 from typing import Any, Mapping
 
 
@@ -19,16 +20,36 @@ def wheel_state(snapshot: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _ordered_rule(text: str) -> bool:
+    """Require a positive drawer-first formula, not just two co-occurring clues."""
+    text = " ".join(normalize("NFC", text).casefold().split())
+    drawer = r"\bngăn\b(?: (?:thẻ|kệ|tủ))?(?: mục lục)?"
+    digits = r"(?:hai|2) (?:chữ )?số\b"
+    stamp = r"(?:mã(?: tem| lưu chiểu)?|tem)\b"
+    pair = (rf"(?:{digits}(?: cuối(?: cùng)?)? (?:in trên |lấy từ |trên |trong |của |ở )?{stamp}"
+            rf"|(?:mã tem|mã lưu chiểu|tem)\b[ :,(]*(?:(?:gồm|có|là) )?{digits})")
+    # Reject contrary instructions even when they appear after a plausible formula.
+    if re.search(
+        rf"{drawer} (?:đứng |nằm |ở |đặt |xếp |là )?(?:sau\b|cuối\b|vị trí cuối)"
+        rf"|{pair} (?:đứng |nằm |ở |đặt |xếp )?(?:trước|đầu)\b"
+        rf"|{pair} *(?:,|;)? (?:rồi|tiếp theo|sau đó)[^.!?]{{0,20}}{drawer}"
+        r"|từ phải (?:sang|qua) trái|đảo (?:ngược|thứ tự)|đổi thứ tự"
+        r"|\b(?:đừng|không|chưa|cấm)\b[^.!?]{0,60}(?:ngăn|thứ tự|ghép|đặt|mã tem)"
+        rf"|{pair}\s*\?", text,
+    ):
+        return False
+    direct = (r"(?:đứng |nằm |ở |đặt |xếp )?(?:trước|đầu(?: tiên)?|vị trí đầu)\b[.,;: ]*"
+              r"(?:(?:rồi|sau đó|tiếp theo|theo sau|kế tiếp|và) )?(?:(?:là|đến|tới) )?"
+              r"|(?:rồi|sau đó|tiếp theo|theo sau|kế tiếp)[, :]+(?:(?:là|đến|tới) )?"
+              r"|ghép (?:với|cùng) |\+ *|→ *|-> *")
+    formula = (r"(?:tổ hợp|kết hợp|ghép|theo thứ tự|lần lượt|từ trái sang phải|mã (?:gồm|là))"
+               r"[: ]+(?:chữ )?(?:số )?(?:của )?")
+    return bool(re.search(rf"{drawer}[ .,;:]*(?:{direct}){pair}", text)
+                or re.search(rf"{formula}{drawer} *(?:và|với|,|;|–|—|-) +{pair}", text))
+
+
 def lock_target(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> str | None:
-    # Only interpret this combination when the current instruction describes it.
-    text = " ".join(str(snapshot.get("text") or "").split())
-    # The instruction must connect the drawer, two digits and the visible stamp in that order.
-    # Accept equivalent wrapping and phrasing, but never infer a reversed or unspecified order.
-    rule = re.search(
-        r"\bngăn\b[^.!?]{0,110}?(?:hai|2)\s+(?:chữ\s+)?số[^.!?]{0,75}?(?:mã|tem)\b",
-        text, re.I,
-    )
-    if not rule or re.search(r"(?:đứng|đặt|xếp)\s+sau|từ\s+phải\s+sang\s+trái", rule.group(), re.I):
+    if not _ordered_rule(str(snapshot.get("text") or "")):
         return None
     drawer = (memory.get("verified_facts") or {}).get("drawer_digit")
     if not isinstance(drawer, Mapping) or drawer.get("status") not in ("verified_active", "verified"):
@@ -44,4 +65,11 @@ def lock_target(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> str |
     if len(candidates) != 1:
         return None
     stamp = next(iter(candidates))
+    # The live planner records cover verification. ScriptedLM has no vision state.
+    if "_catalog_vision" in memory:
+        vision = memory["_catalog_vision"]
+        if (not isinstance(vision, Mapping) or not vision.get("verified_slot") or vision.get("pending_slot")
+                or not vision.get("note") or vision["note"] != memory.get("_catalog_note")
+                or vision.get("verified_stamp") != stamp):
+            return None
     return digit + stamp.split("-", 1)[1]

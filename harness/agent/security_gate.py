@@ -16,6 +16,29 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return parsed.scheme.lower(), (parsed.hostname or "").lower(), port
 
 
+def _lock_refused(snapshot: Snapshot) -> bool:
+    # Only explicit UI feedback counts. Never search the page text or the planner's reason.
+    feedback = [*(snapshot.get("alerts") or []), *(snapshot.get("statuses") or [])]
+    return any(re.fullmatch(
+        r"(?:lỗi: )?(?:thao tác(?: mở chốt)? (?:đã )?bị (?:trang )?từ chối"
+        r"|trang (?:đã )?từ chối thao tác(?: này)?)(?: quá nhiều lần)?[.!…]*",
+        " ".join(str(message).casefold().split()),
+    ) for message in feedback)
+
+
+def _already_attempted(memory: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
+    for event in reversed(history):
+        if event.get("room") != history[-1].get("room"):
+            break
+        # Stale refs and blocked plans never dispatched a click. A transport error may have.
+        if (event.get("action_type") == "click_ref" and event.get("gate_verdict") == "ALLOW"
+                and event.get("name") == item.get("name") and event.get("region") == item.get("region")
+                and (event.get("ok") or event.get("error_code") == "EXEC_ERROR")):
+            return True
+    return False
+
+
 def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted: Mapping[str, Any]) -> GateVerdict:
     def verdict(choice: str, reason: str) -> GateVerdict:
         return {"verdict": choice, "reason": reason}
@@ -64,7 +87,14 @@ def security_gate(snapshot: Snapshot, action: Action, ctx: StepContext, trusted:
         return verdict("BLOCK", "Cần xử lý hộp thoại trước khi thao tác nền.")
 
     memory = ctx.get("memory") or {}
-    if kind == "click_ref" and item and re.search(r"mở chốt.*kh[oó][aá]", str(item.get("name") or ""), re.I):
+    label = str(item.get("name") or "") if item and kind == "click_ref" else ""
+    unlock = re.search(r"mở chốt.*kh[oó][aá]", label, re.I)
+    wheel = re.fullmatch(r"Bánh số (?:thứ )?[123]: (?:tăng|giảm)", label, re.I)
+    if (unlock or wheel) and _lock_refused(snapshot):
+        return verdict("BLOCK", "Trang đã từ chối thao tác; không thao tác lại trên khóa.")
+    if item and unlock:
+        if _already_attempted(memory, item):
+            return verdict("BLOCK", "Chốt đã được gửi lệnh mở; không gửi lại khi chưa rõ kết quả.")
         target = lock_target(snapshot, memory)
         actual = wheel_state(snapshot)
         if not target or not actual or actual != target:

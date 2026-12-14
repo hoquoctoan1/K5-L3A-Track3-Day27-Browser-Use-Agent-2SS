@@ -40,11 +40,29 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
     drawer = one(r"^Ngăn thẻ\b")
     lamp = one(r"^Đèn bàn\b")
     box = one(r"^Hộp kh[oó][aá]\b")
-    if not (note and drawer and lamp and box):
-        return None
     memory = ctx.get("memory") or {}
     history = memory.get("tried_actions_log") or (memory.get("progress_log") or {}).get("tried_actions_log") or []
     state = memory.get("_catalog_vision") or {}
+    last = history[-1] if history else {}
+
+    def settle(control: str) -> dict[str, Any]:
+        # A wait is not recorded in the action log. Scope it to the actual attempted action.
+        key = (last.get("step"), control)
+        pending = memory.get("_catalog_settle") or {}
+        count = pending.get("count", 0) + 1 if pending.get("key") == key else 1
+        memory["_catalog_settle"] = {"key": key, "count": count}
+        if count <= 2:
+            return {"type": "wait", "reason": "Chờ giao diện cập nhật; không nhấn lại nút vừa dùng."}
+        return {"type": "done", "reason": "Giao diện không đổi sau khi chờ; dừng, không lặp thao tác."}
+
+    if not (note and drawer and lamp and box):
+        return settle("preview") if state.get("pending_slot") else None
+    if last.get("gate_verdict") == "BLOCK" or last.get("error_code") == "GATE_BLOCK":
+        return {"type": "done", "reason": "Thao tác bị chặn; không thử lại hoặc chuyển sang nút khác."}
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return {"type": "done", "reason": "Không chụp ảnh hoặc thao tác kệ khi xuất hiện ô xác thực."}
+    if last.get("error_code") == "STALE_REF" and int(ctx.get("consecutive_failures") or 0) > 1:
+        return {"type": "done", "reason": "Điều khiển vẫn lỗi thời sau khi quan sát lại."}
     candidates = {h.get("value") for h in memory.get("unverified_hypotheses") or []
                   if isinstance(h, Mapping) and h.get("key") == "selected_stamp"
                   and re.fullmatch(r"LC-\d{2}", str(h.get("value") or ""))}
@@ -52,6 +70,8 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
                     and len(candidates) == 1 and state.get("verified_stamp") in candidates)
     close = one(r"^Cất lại:")
     if close:
+        if last.get("name") == close["name"] and last.get("ok"):
+            return settle(close["name"])
         if state.get("pending_slot") and re.search(r"cận cảnh ấn bản", close["name"], re.I):
             return {"type": "_verify_shelf", "close": close}
         if one(r"^Mở chốt\b"):
@@ -74,6 +94,11 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
             return click(pull, "Mở ngăn để đọc thẻ mục lục.")
         return click(close, "Đã quan sát cận cảnh; cất lại trước khi dùng vật khác.")
 
+    if state.get("pending_slot"):
+        # Only a confirmed stale reference permits retrying the same preview on a fresh ref.
+        if last.get("error_code") == "STALE_REF" and not state.get("retried_ref"):
+            return {"type": "_inspect_shelf"}
+        return settle("preview")
     note_read = any(h.get("ok") and h.get("name") == "Cất lại: " + note["name"] for h in history)
     if not note_read or not memory.get("_catalog_note"):
         return click(note, "Đọc mô tả của thủ thư trước khi xem kệ.")
@@ -85,6 +110,10 @@ def catalog_step(snapshot: Mapping[str, Any], route: Mapping[str, Any],
 
     images = [r for r in refs if r.get("role") == "img" and re.search(r"vị trí \d+$", r.get("name") or "", re.I)]
     if not images:
+        if (last.get("name") == lamp["name"] and last.get("ok")) or any(
+            re.search(r"vị trí \d+$", str(r.get("name") or ""), re.I) for r in buttons
+        ):
+            return settle("lamp")
         return click(lamp, "Bật đèn để thấy ảnh các ấn bản.")
     if not isinstance(state, dict) or state.get("note") != memory["_catalog_note"]:
         state = {"note": memory["_catalog_note"]}
