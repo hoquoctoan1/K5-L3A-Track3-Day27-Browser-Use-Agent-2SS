@@ -242,7 +242,7 @@ def _grounded_match(parsed: Mapping[str, Any], note: str, observations: list[str
         criterion, observed = _normalized(criterion), _normalized(observed)
         if len(criterion) < 2 or not re.search(r"(?<!\w)" + re.escape(criterion) + r"(?!\w)", clue):
             return False
-        if observed not in facts or (criterion, observed) in pairs:
+        if observed not in facts or (criterion, observed) in pairs or _explicit_conflict(criterion, observed):
             return False
         pairs.add((criterion, observed))
     if len({c for c, _ in pairs}) < 2 or len({o for _, o in pairs}) < 2:
@@ -291,6 +291,34 @@ def _sides(text: str) -> set[str]:
 
 def _colors(text: str) -> set[int]:
     return {i for i, family in enumerate(_COLOR_FAMILIES) if family.search(text)}
+
+
+def _tone(text: str) -> int:
+    # No qualifier, or a description mentioning both, cannot establish opposition.
+    dark = bool(re.search(r"\b(?:dark|đậm|sẫm|tối)\b", text))
+    light = bool(re.search(r"\b(?:light|pale|nhạt|sáng)\b", text))
+    return int(dark) - int(light)
+
+
+def _explicit_conflict(criterion: str, observed: str) -> bool:
+    """Veto opposing literal details of the same object. Never establish a match."""
+    seal = _SEAL.search(criterion) and _SEAL.search(observed)
+    cover = _COVER.search(criterion) and _COVER.search(observed)
+    if not (seal or cover):
+        return False
+    wanted, seen = _colors(criterion), _colors(observed)
+    if len(wanted) == len(seen) == 1:
+        if wanted != seen or (cover and _tone(criterion) * _tone(observed) < 0):
+            return True
+    if seal:
+        # "trên bìa" means on the cover, "phải còn" means must remain.
+        phrase = re.sub(r"\b(?:trên (?:mặt )?bìa|trái tim|phải (?:còn|nguyên|là|được|có|ở))\b", "", criterion)
+        expected, actual = _sides(phrase), _sides(observed)
+        for axis in ({"left", "right"}, {"top", "bottom"}):
+            a, b = expected & axis, actual & axis
+            if len(a) == len(b) == 1 and a != b:
+                return True
+    return False
 
 
 def _review_candidate(parsed: Mapping[str, Any], note: str, facts: list[str],
@@ -390,7 +418,7 @@ def _reconcile_cover_shade(parsed: Mapping[str, Any], note: str, facts: list[str
             return parsed
         left_group = {i for i, rule in enumerate(_COLOR_FAMILIES) if rule.search(left)}
         right_group = {i for i, rule in enumerate(_COLOR_FAMILIES) if rule.search(right)}
-        if len(left_group) != 1 or left_group != right_group:
+        if len(left_group) != 1 or left_group != right_group or _explicit_conflict(left, right):
             return parsed
         changed = True
         revised.append(dict(pair, matches=True))
@@ -578,12 +606,14 @@ def verify_closeup(snapshot: Mapping[str, Any], ctx: Mapping[str, Any],
         return {**close_action, "reason": "Đã xác nhận ảnh cận cảnh độc lập; giữ tem ứng viên cho bước kiểm tra khóa."}
 
     checks = parsed.get("checks")
-    contrary = parsed.get("verdict") == "mismatch" and isinstance(checks, list) and any(
-        isinstance(pair, Mapping) and pair.get("matches") is False
+    contrary = isinstance(checks, list) and any(
+        isinstance(pair, Mapping)
         and isinstance(pair.get("criterion"), str) and len(_normalized(pair["criterion"])) >= 2
         and _normalized(pair["criterion"]) in _normalized(note)
         and isinstance(pair.get("observed"), str)
         and _normalized(pair["observed"]) in {_normalized(f) for f in facts}
+        and ((parsed.get("verdict") == "mismatch" and pair.get("matches") is False)
+             or _explicit_conflict(_normalized(pair["criterion"]), _normalized(pair["observed"])))
         for pair in checks
     )
     if contrary:
