@@ -14,10 +14,19 @@ def wheel_state(snapshot: Mapping[str, Any]) -> str | None:
     return None
 
 
+# Tác dụng: Suy ra mã khóa từ chỉ dẫn hiện tại và hai manh mối đã quan sát.
+# Input: Văn bản DOM và bộ nhớ. Output: Mã ba chữ số hoặc None khi bằng chứng chưa đủ.
 def lock_target(snapshot: Mapping[str, Any], memory: Mapping[str, Any]) -> str | None:
-    # Only interpret this combination when the current instruction describes it.
     text = str(snapshot.get("text") or "")
-    if not re.search(r"ngăn[^.\n]*(?:hai|2) chữ số", text, re.I):
+    # Tác dụng: Nhận thêm cách nói chỉ rõ chữ số ngăn đứng trước phần số của mã tem.
+    # Input: Chỉ dẫn trên giao diện. Output: Tín hiệu có thể ghép theo thứ tự ngăn rồi tem.
+    standard = re.search(r"ngăn[^.\n]*(?:hai|2) chữ số", text, re.I)
+    explicit_order = re.search(
+        r"(?:số|chữ số)[^.\n]{0,36}\bngăn(?:\s+thẻ(?:\s+mục lục)?)?\s+(?:đứng\s+)?trước\s+"
+        r"(?:phần số|hai chữ số|2 chữ số)\s+(?:của|trên|từ)\s+mã\s+(?:tem|lưu chiểu)\b",
+        text, re.I,
+    )
+    if not (standard or explicit_order):
         return None
     drawer = (memory.get("verified_facts") or {}).get("drawer_digit")
     if not isinstance(drawer, Mapping) or drawer.get("status") not in ("verified_active", "verified"):

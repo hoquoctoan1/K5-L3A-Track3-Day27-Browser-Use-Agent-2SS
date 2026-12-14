@@ -38,10 +38,15 @@ def action_error(action: Any, snapshot: Mapping[str, Any], route: Mapping[str, A
     # Input: Cờ route và sáu ảnh ARIA có nguồn tải. Output: Lý do để model tự chọn thao tác chuẩn bị.
     if kind == "visual_triage_shelf":
         images = [r for r in refs if r.get("role") == "img"
-                  and re.search(r"vị trí [1-6]$", str(r.get("name") or ""), re.I)
-                  and r.get("src") and float(r.get("opacity", 1.0)) >= 0.05]
+                  and re.search(r"vị trí \d$", str(r.get("name") or ""), re.I)]
         positions = {str(r["name"])[-1] for r in images}
         covered = any(r.get("in_dialog") or str(r.get("name") or "").startswith("Cất lại:") for r in refs)
-        if not route.get("use_visual_decision") or len(images) != 6 or len(positions) != 6 or covered:
+        # Tác dụng: Xác nhận toàn bộ ảnh mà runtime sẽ đọc, kể cả phần tử dư hoặc chưa hiện.
+        # Input: Danh sách ảnh khớp bộ chọn runtime. Output: Cờ sáu vị trí duy nhất, có nguồn và hiển thị.
+        ready = (
+            len(images) == 6 and positions == set("123456")
+            and all(r.get("src") and float(r.get("opacity", 1.0)) >= 0.05 for r in images)
+        )
+        if not route.get("use_visual_decision") or not ready or covered:
             return "Chưa thể dùng visual_triage_shelf: cần thấy đủ sáu ảnh kệ, không có lớp che và công cụ được route cho phép. Quan sát DOM và tự chọn thao tác hiển thị kệ trước; không gọi lại công cụ lúc thiếu ảnh."
     return ""
