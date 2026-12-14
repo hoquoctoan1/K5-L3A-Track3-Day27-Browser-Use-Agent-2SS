@@ -201,6 +201,53 @@ def _grounded_match(parsed: Mapping[str, Any], note: str, observations: list[str
     return True
 
 
+# Treat different precision within the same visible color family as compatible, not as
+# proof by itself. The existing multi-cue, exact-quote and condition checks still apply.
+_COLOR_FAMILIES = (
+    re.compile(r"\b(?:green|emerald|jade|xanh lá|xanh lục|lục bảo|ngọc lục bảo)\b"),
+    re.compile(r"\b(?:blue|navy|xanh dương|xanh lam)\b"),
+    re.compile(r"\b(?:red|burgundy|maroon|wine[- ]red|đỏ|rượu vang)\b"),
+    re.compile(r"\b(?:yellow|vàng)\b"),
+    re.compile(r"\b(?:black|đen)\b"),
+    re.compile(r"\b(?:white|trắng)\b"),
+)
+
+
+def _reconcile_cover_shade(parsed: Mapping[str, Any], note: str, facts: list[str]) -> Mapping[str, Any]:
+    # Never override an explicit light/dark contrast, another type of mismatch, or missing evidence.
+    if parsed.get("verdict") != "mismatch" or re.search(
+        r"\b(?:nhạt hơn|đậm hơn|sáng hơn|tối hơn|lighter than|darker than)\b", _normalized(note)
+    ):
+        return parsed
+    checks = parsed.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return parsed
+    revised = []
+    changed = False
+    for pair in checks:
+        if not isinstance(pair, Mapping):
+            return parsed
+        if pair.get("matches") is True:
+            revised.append(dict(pair))
+            continue
+        c, o = pair.get("criterion"), pair.get("observed")
+        if pair.get("matches") is not False or not isinstance(c, str) or not isinstance(o, str):
+            return parsed
+        left,right = _normalized(c), _normalized(o)
+        if not re.match(r"^(?:bìa|cover)\b", left) or not re.match(r"^cover colou?r\s*:", right):
+            return parsed
+        left_group = {i for i, rule in enumerate(_COLOR_FAMILIES) if rule.search(left)}
+        right_group = {i for i, rule in enumerate(_COLOR_FAMILIES) if rule.search(right)}
+        if len(left_group) != 1 or left_group != right_group:
+            return parsed
+        changed = True
+        revised.append(dict(pair, matches=True))
+    if not changed:
+        return parsed
+    candidate = {**parsed, "verdict": "match", "ref": "cover", "checks": revised}
+    # A coarser color descriptor only recovers a match already supported across all other cues.
+    return candidate if _grounded_match(candidate, note, facts) else {"verdict": "uncertain"}
+
 def verify_closeup(snapshot: Mapping[str, Any], ctx: Mapping[str, Any],
                    llm_tools: Mapping[str, Callable[..., Any]],
                    close: Mapping[str, Any]) -> dict[str, Any]:
@@ -309,6 +356,7 @@ def verify_closeup(snapshot: Mapping[str, Any], ctx: Mapping[str, Any],
         ),
         user_text=json.dumps({"librarian_note": note, "independent_observations": facts}, ensure_ascii=False),
     )
+    parsed = _reconcile_cover_shade(parsed, note, facts)
     if _grounded_match(parsed, note, facts):
         state.update(verified_slot=slot, verified_stamp=next(iter(stamps)))
         state.pop("pending_slot", None)
